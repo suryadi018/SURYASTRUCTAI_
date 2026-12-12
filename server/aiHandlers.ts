@@ -121,10 +121,7 @@ async function callGeminiRest(params: GeminiGenerateParams): Promise<{ text: str
       generationConfig.responseSchema = params.config.responseSchema;
     }
     if (includeThinkingConfig && params.config?.thinkingConfig) {
-      const isGemini25 = /^gemini-2\.5/i.test(params.model);
-      if (!isGemini25) {
-        generationConfig.thinkingConfig = params.config.thinkingConfig;
-      }
+      generationConfig.thinkingConfig = params.config.thinkingConfig;
     }
 
     const body: Record<string, unknown> = {
@@ -202,9 +199,7 @@ function generateWithActiveTransport(params: GeminiGenerateParams): Promise<{ te
 
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
 const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
-const TERTIARY_MODEL = 'gemini-2.5-flash';
 let primaryCooldownUntil = 0;
-let fallbackCooldownUntil = 0;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -304,19 +299,20 @@ async function runWithModelFallbackAndRetry<T>(
   preferredModel?: string
 ): Promise<{ result: T; modelUsed: string }> {
   const now = Date.now();
-  const primaryActive = now >= primaryCooldownUntil && preferredModel !== FALLBACK_MODEL && preferredModel !== TERTIARY_MODEL;
-  const fallbackActive = now >= fallbackCooldownUntil && preferredModel !== TERTIARY_MODEL;
+  const primaryActive = now >= primaryCooldownUntil && preferredModel !== FALLBACK_MODEL;
 
-  const plan: Array<{ model: string; waitBeforeMs: number }> = [];
-  if (primaryActive) {
-    plan.push({ model: PRIMARY_MODEL, waitBeforeMs: 0 });
-    plan.push({ model: PRIMARY_MODEL, waitBeforeMs: 500 });
-  }
-  if (fallbackActive) {
-    plan.push({ model: FALLBACK_MODEL, waitBeforeMs: primaryActive ? 200 : 0 });
-  }
-  plan.push({ model: TERTIARY_MODEL, waitBeforeMs: plan.length > 0 ? 200 : 0 });
-  plan.push({ model: TERTIARY_MODEL, waitBeforeMs: 1200 });
+  const plan: Array<{ model: string; waitBeforeMs: number }> = primaryActive
+    ? [
+        { model: PRIMARY_MODEL, waitBeforeMs: 0 },
+        { model: PRIMARY_MODEL, waitBeforeMs: 500 },
+        { model: FALLBACK_MODEL, waitBeforeMs: 200 },
+        { model: FALLBACK_MODEL, waitBeforeMs: 1200 },
+      ]
+    : [
+        { model: FALLBACK_MODEL, waitBeforeMs: 0 },
+        { model: FALLBACK_MODEL, waitBeforeMs: 800 },
+        { model: FALLBACK_MODEL, waitBeforeMs: 2000 },
+      ];
 
   const exhaustedModels = new Set<string>();
   let lastErr: unknown;
@@ -340,7 +336,6 @@ async function runWithModelFallbackAndRetry<T>(
         exhaustedModels.add(step.model);
         lastWasImmediateSkip = true;
         if (step.model === PRIMARY_MODEL) primaryCooldownUntil = Date.now() + 60_000;
-        if (step.model === FALLBACK_MODEL) fallbackCooldownUntil = Date.now() + 60_000;
       } else if (step.model === PRIMARY_MODEL && parsed.retryable) {
         primaryCooldownUntil = Date.now() + 30_000;
       }
