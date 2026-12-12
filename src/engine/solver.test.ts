@@ -383,3 +383,66 @@ test('Excel workbook generates linked cross-sheet formulas and A4 margins (3cm l
   const buf = await wb.xlsx.writeBuffer();
   assert.ok(buf.byteLength > 5000);
 });
+
+test('Hybrid cantilever + braced frame with angled column point load, nodal loads, and clockwise moment satisfies equilibrium', () => {
+  const model: StructuralModel = {
+    id: 'test_hybrid_loads',
+    title: 'Hybrid Cantilever + Braced Frame',
+    course: 'Analisis Struktur',
+    structureType: 'frame',
+    materialName: 'Baja BJ-37',
+    units: { force: 'kN', length: 'm' },
+    problemText: 'Test hybrid loads',
+    meshRefinement: 6,
+    assumptions: [],
+    nodes: [
+      { id: 'nW', label: 'W', x: 0, y: 4, support: 'fixed' },
+      { id: 'nA', label: 'A', x: 5, y: 4, support: 'none' },
+      { id: 'nB', label: 'B', x: 5, y: 0, support: 'pin' },
+      { id: 'nC', label: 'C', x: 11, y: 4, support: 'none' },
+      { id: 'nD', label: 'D', x: 15, y: 4, support: 'none' },
+      { id: 'nE', label: 'E', x: 15, y: 0, support: 'roller' },
+      { id: 'nF', label: 'F', x: 11, y: 0, support: 'none' },
+    ],
+    members: [
+      { id: 'm1', label: 'WA', startNodeId: 'nW', endNodeId: 'nA', E: 200, A: 53.8, I: 8356, h: 300, memberType: 'beam' },
+      { id: 'm2', label: 'AC', startNodeId: 'nA', endNodeId: 'nC', E: 200, A: 53.8, I: 8356, h: 300, memberType: 'truss' },
+      { id: 'm3', label: 'CD', startNodeId: 'nC', endNodeId: 'nD', E: 200, A: 53.8, I: 8356, h: 300, memberType: 'truss' },
+      { id: 'm4', label: 'BF', startNodeId: 'nB', endNodeId: 'nF', E: 200, A: 53.8, I: 8356, h: 300, memberType: 'truss' },
+      { id: 'm5', label: 'FE', startNodeId: 'nF', endNodeId: 'nE', E: 200, A: 53.8, I: 8356, h: 300, memberType: 'truss' },
+      // Deliberately set m6 & m8 as 'truss' initially to test solver's flexural auto-override on loaded columns
+      { id: 'm6', label: 'AB', startNodeId: 'nA', endNodeId: 'nB', E: 200, A: 53.8, I: 8356, h: 300, memberType: 'truss' },
+      { id: 'm7', label: 'CF', startNodeId: 'nC', endNodeId: 'nF', E: 200, A: 53.8, I: 8356, h: 300, memberType: 'truss' },
+      { id: 'm8', label: 'DE', startNodeId: 'nD', endNodeId: 'nE', E: 200, A: 53.8, I: 8356, h: 300, memberType: 'truss' },
+      { id: 'm9', label: 'BC', startNodeId: 'nB', endNodeId: 'nC', E: 200, A: 53.8, I: 8356, h: 300, memberType: 'truss' },
+      { id: 'm10', label: 'FD', startNodeId: 'nF', endNodeId: 'nD', E: 200, A: 53.8, I: 8356, h: 300, memberType: 'truss' },
+    ],
+    loads: [
+      { id: 'dl1', type: 'distributed', memberId: 'm1', startRatio: 0, endRatio: 1, startMag: 40, endMag: 40 },
+      { id: 'pl1', type: 'point', memberId: 'm6', positionRatio: 0.5, magnitude: 30, angleDeg: 0 },
+      { id: 'ml1', type: 'moment', memberId: 'm8', positionRatio: 0.5, magnitude: -60 },
+      { id: 'nl1', type: 'nodal', nodeId: 'nC', fx: 0, fy: -50, mz: 0 },
+      { id: 'nl2', type: 'nodal', nodeId: 'nD', fx: 0, fy: -20, mz: 0 },
+      { id: 'nl3', type: 'nodal', nodeId: 'nF', fx: 0, fy: -25, mz: 0 },
+    ],
+  };
+
+  const res = solveStructure(model);
+  assert.equal(res.valid, true, res.error);
+  assert.equal(res.equilibriumCheck.balanced, true);
+
+  // Sum of vertical reactions must equal 40*5 + 50 + 20 + 25 = 295 kN upward
+  const sumRy = res.reactions.reduce((acc, r) => acc + r.Ry, 0);
+  assert.ok(Math.abs(sumRy - 295) < 0.05, `Expected sumRy=295, got ${sumRy}`);
+
+  // Sum of horizontal reactions must equal -30 kN (balancing +30 kN rightward point load on AB)
+  const sumRx = res.reactions.reduce((acc, r) => acc + r.Rx, 0);
+  assert.ok(Math.abs(sumRx + 30) < 0.05, `Expected sumRx=-30, got ${sumRx}`);
+
+  // Column AB (m6) and DE (m8) must show non-zero shear & bending moment from transverse/moment loads
+  const m6Diag = res.memberDiagrams.find((d) => d.memberId === 'm6')!;
+  const m8Diag = res.memberDiagrams.find((d) => d.memberId === 'm8')!;
+  assert.ok(m6Diag.samples.some((s) => Math.abs(s.Q) > 5), 'Column AB should show non-zero shear');
+  assert.ok(m8Diag.samples.some((s) => Math.abs(s.M) > 10), 'Column DE should show non-zero moment from 60 kNm');
+});
+

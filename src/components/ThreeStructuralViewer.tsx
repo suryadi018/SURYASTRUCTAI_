@@ -591,6 +591,58 @@ export function ThreeStructuralViewer({
           emissiveIntensity: 0.7,
         });
 
+        const addMoment3D = (mx: number, my: number, mag: number) => {
+          const isCw = mag < 0;
+          const arcRadius = 0.34 * sizeScale * Math.max(0.35, anim);
+          const tubeRadius = 0.028 * sizeScale;
+          const arcSpan = Math.PI * 1.45;
+          const torusGeo = new THREE.TorusGeometry(arcRadius, tubeRadius, 12, 28, arcSpan);
+          const momentMat = new THREE.MeshStandardMaterial({
+            color: 0x8b5cf6,
+            emissive: 0x7c3aed,
+            emissiveIntensity: 0.38,
+            metalness: 0.25,
+            roughness: 0.35,
+          });
+          const mGroup = new THREE.Group();
+          const zM = 0.16 * sizeScale;
+          mGroup.position.set(mx, my, zM);
+
+          const torus = new THREE.Mesh(torusGeo, momentMat);
+          const startAngle = isCw ? Math.PI * 0.85 : -Math.PI * 0.35;
+          torus.rotation.z = startAngle;
+          if (isCw) {
+            torus.scale.y = -1;
+          }
+          mGroup.add(torus);
+
+          const tipLocalAngle = isCw ? startAngle - arcSpan : startAngle + arcSpan;
+          const tipX = Math.cos(tipLocalAngle) * arcRadius;
+          const tipY = Math.sin(tipLocalAngle) * arcRadius;
+          const tangX = isCw ? Math.sin(tipLocalAngle) : -Math.sin(tipLocalAngle);
+          const tangY = isCw ? -Math.cos(tipLocalAngle) : Math.cos(tipLocalAngle);
+          const cone = new THREE.Mesh(new THREE.ConeGeometry(hr * 0.85, hl * 0.78, 12), momentMat);
+          cone.position.set(tipX, tipY, 0);
+          cone.quaternion.setFromUnitVectors(_up, new THREE.Vector3(tangX, tangY, 0).normalize());
+          mGroup.add(cone);
+
+          const pulseAngle = isCw
+            ? startAngle - arcSpan * pRatio
+            : startAngle + arcSpan * pRatio;
+          const orbitDot = new THREE.Mesh(
+            new THREE.SphereGeometry(0.048 * sizeScale, 10, 10),
+            new THREE.MeshStandardMaterial({
+              color: 0xddd6fe,
+              emissive: 0xa78bfa,
+              emissiveIntensity: 0.75,
+            })
+          );
+          orbitDot.position.set(Math.cos(pulseAngle) * arcRadius, Math.sin(pulseAngle) * arcRadius, 0);
+          mGroup.add(orbitDot);
+
+          structureGroup.add(mGroup);
+        };
+
         for (const l of curModel.loads) {
           if (l.type === 'point') {
             if (Math.abs(l.magnitude) < 1e-4) continue;
@@ -601,7 +653,7 @@ export function ThreeStructuralViewer({
             if (!n1 || !n2) continue;
             const px = n1.x + l.positionRatio * (n2.x - n1.x) - cx;
             const py = n1.y + l.positionRatio * (n2.y - n1.y) - cy;
-            const rad = (l.angleDeg * Math.PI) / 180;
+            const rad = ((l.angleDeg ?? 90) * Math.PI) / 180;
             const fx = Math.cos(rad);
             const fy = -Math.sin(rad);
             const len = (0.72 + Math.min(0.6, Math.abs(l.magnitude) * 0.01)) * sizeScale * anim;
@@ -613,13 +665,13 @@ export function ThreeStructuralViewer({
               pulseLoadMat
             );
             pSphere.position.set(
-              px - fx * (len + gap) * (1 - pRatio) - fx * gap,
-              py - fy * (len + gap) * (1 - pRatio) - fy * gap,
+              px - fx * (gap + len * (1 - pRatio)),
+              py - fy * (gap + len * (1 - pRatio)),
               0
             );
             structureGroup.add(pSphere);
           } else if (l.type === 'nodal') {
-            if (Math.abs(l.fx) <= 1e-3 && Math.abs(l.fy) <= 1e-3) continue;
+            if (Math.abs(l.fx) <= 1e-3 && Math.abs(l.fy) <= 1e-3 && Math.abs(l.mz) <= 1e-3) continue;
             const nd = curModel.nodes.find((n) => n.id === l.nodeId);
             if (!nd) continue;
             const px = nd.x - cx;
@@ -628,21 +680,35 @@ export function ThreeStructuralViewer({
             if (Math.abs(l.fx) > 1e-3) {
               const dirX = l.fx > 0 ? 1 : -1;
               const len = (0.55 + Math.min(0.6, Math.abs(l.fx) * 0.01)) * sizeScale * anim;
-              addArrow3D(px + dirX * gap, py, 0, dirX, 0, len, 0xef4444, sr * 0.9, hr * 0.85, hl * 0.85);
+              addArrow3D(px - dirX * (len + gap), py, 0, dirX, 0, len, 0xef4444, sr * 0.9, hr * 0.85, hl * 0.85);
 
               const pSphere = new THREE.Mesh(
                 new THREE.SphereGeometry(0.048 * sizeScale, 10, 10),
                 pulseLoadMat
               );
-              pSphere.position.set(px + dirX * (gap + len * pRatio), py, 0);
+              pSphere.position.set(px - dirX * (gap + len * (1 - pRatio)), py, 0);
               structureGroup.add(pSphere);
             }
             if (Math.abs(l.fy) > 1e-3) {
               const dirY = l.fy > 0 ? 1 : -1;
               const len = (0.55 + Math.min(0.6, Math.abs(l.fy) * 0.01)) * sizeScale * anim;
+              const hasMemberAbove = curModel.members.some((mm) => {
+                const otherId =
+                  mm.startNodeId === nd.id ? mm.endNodeId : mm.endNodeId === nd.id ? mm.startNodeId : '';
+                const other = otherId ? curModel.nodes.find((nn) => nn.id === otherId) : undefined;
+                return Boolean(other && other.y > nd.y + 0.2 && Math.abs(other.x - nd.x) < 0.25);
+              });
+              const hasMemberBelow = curModel.members.some((mm) => {
+                const otherId =
+                  mm.startNodeId === nd.id ? mm.endNodeId : mm.endNodeId === nd.id ? mm.startNodeId : '';
+                const other = otherId ? curModel.nodes.find((nn) => nn.id === otherId) : undefined;
+                return Boolean(other && other.y < nd.y - 0.2 && Math.abs(other.x - nd.x) < 0.25);
+              });
+              const pullDownBelow = l.fy < 0 && nd.support === 'none' && hasMemberAbove && !hasMemberBelow;
+              const syOrigin = pullDownBelow ? py - gap : py - dirY * (len + gap);
               addArrow3D(
                 px,
-                py - dirY * (len + gap),
+                syOrigin,
                 0,
                 0,
                 dirY,
@@ -657,9 +723,22 @@ export function ThreeStructuralViewer({
                 new THREE.SphereGeometry(0.048 * sizeScale, 10, 10),
                 pulseLoadMat
               );
-              pSphere.position.set(px, py - dirY * (len + gap) * (1 - pRatio) - dirY * gap, 0);
+              pSphere.position.set(px, syOrigin + dirY * len * pRatio, 0);
               structureGroup.add(pSphere);
             }
+            if (Math.abs(l.mz) > 1e-3) {
+              addMoment3D(px, py, l.mz);
+            }
+          } else if (l.type === 'moment') {
+            if (Math.abs(l.magnitude) < 1e-4) continue;
+            const m = curModel.members.find((mm) => mm.id === l.memberId);
+            if (!m) continue;
+            const n1 = curModel.nodes.find((n) => n.id === m.startNodeId);
+            const n2 = curModel.nodes.find((n) => n.id === m.endNodeId);
+            if (!n1 || !n2) continue;
+            const mx = n1.x + l.positionRatio * (n2.x - n1.x) - cx;
+            const my = n1.y + l.positionRatio * (n2.y - n1.y) - cy;
+            addMoment3D(mx, my, l.magnitude);
           } else if (l.type === 'distributed') {
             if (Math.abs(l.startMag) < 1e-4 && Math.abs(l.endMag) < 1e-4) continue;
             const m = curModel.members.find((mm) => mm.id === l.memberId);

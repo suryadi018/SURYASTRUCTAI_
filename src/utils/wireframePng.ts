@@ -14,13 +14,15 @@ export interface WireframeMember {
 }
 
 export interface WireframeLoad {
-  kind: 'nodal' | 'point' | 'distributed';
+  kind: 'nodal' | 'point' | 'distributed' | 'moment';
   x: number;
   y: number;
   x2?: number;
   y2?: number;
   fx?: number;
   fy?: number;
+  mag?: number;
+  placeBelow?: boolean;
 }
 
 const FONT_3X5: Record<string, string[]> = {
@@ -35,12 +37,16 @@ const FONT_3X5: Record<string, string[]> = {
   '8': ['111', '101', '111', '101', '111'],
   '9': ['111', '101', '111', '001', '111'],
   '-': ['000', '000', '111', '000', '000'],
+  '+': ['000', '010', '111', '010', '000'],
   '.': ['000', '000', '000', '000', '010'],
+  ':': ['000', '010', '000', '010', '000'],
   '/': ['001', '001', '010', '100', '100'],
   '\\': ['100', '100', '010', '001', '001'],
   '=': ['000', '111', '000', '111', '000'],
   ' ': ['000', '000', '000', '000', '000'],
+  'k': ['100', '101', '110', '101', '101'],
   'm': ['000', '111', '111', '101', '101'],
+  'n': ['000', '110', '101', '101', '101'],
   'A': ['010', '101', '111', '101', '101'],
   'B': ['110', '101', '110', '101', '110'],
   'C': ['011', '100', '100', '100', '011'],
@@ -183,7 +189,7 @@ export function renderWireframePngBase64(
   const spanX = Math.max(1, maxX - minX);
   const spanY = Math.max(1, maxY - minY);
 
-  const pad = 76;
+  const pad = 88;
   const drawW = width - pad * 2;
   const drawH = height - pad * 2;
   const scale = Math.min(drawW / spanX, drawH / spanY);
@@ -222,7 +228,6 @@ export function renderWireframePngBase64(
     const dy = n2.y - n1.y;
     const isSlanted = Math.abs(dx) > 0.15 && Math.abs(dy) > 0.15;
     if (isSlanted) {
-      // dx*dy < 0 means top-left -> bottom-right ('\') -> Blue; dx*dy > 0 means bottom-left -> top-right ('/') -> Orange
       const isBackslash = dx * dy < 0;
       const [r, g, b] = isBackslash ? [37, 99, 235] : [234, 88, 12];
       drawLine(toX(n1.x), toY(n1.y), toX(n2.x), toY(n2.y), 2, r, g, b);
@@ -266,25 +271,128 @@ export function renderWireframePngBase64(
     }
   }
 
-  // Draw non-zero loads in red
+  // Draw ALL external loads (red arrows for P/nodal, amber bank for Q, purple curved arc for M)
   for (const l of loads) {
+    if (l.kind === 'distributed' && l.x2 !== undefined && l.y2 !== undefined) {
+      const sx1 = toX(l.x);
+      const sy1 = toY(l.y);
+      const sx2 = toX(l.x2);
+      const sy2 = toY(l.y2);
+      const h = 24;
+      drawLine(sx1, sy1 - h, sx2, sy2 - h, 1, 217, 119, 6);
+      for (let i = 0; i <= 5; i++) {
+        const t = i / 5;
+        const ax = sx1 + (sx2 - sx1) * t;
+        const ay = sy1 + (sy2 - sy1) * t;
+        drawLine(ax, ay - h, ax, ay - 3, 1, 217, 119, 6);
+        drawLine(ax, ay - 3, ax - 3, ay - 9, 1, 217, 119, 6);
+        drawLine(ax, ay - 3, ax + 3, ay - 9, 1, 217, 119, 6);
+      }
+      drawText(
+        `Q=${Math.abs(l.mag ?? 0).toFixed(0)}`,
+        (sx1 + sx2) / 2 - 18,
+        Math.min(sy1, sy2) - h - 14,
+        2,
+        180,
+        83,
+        9
+      );
+      continue;
+    }
+
+    if (l.kind === 'moment' && l.mag && Math.abs(l.mag) > 1e-3) {
+      const mx = toX(l.x);
+      const my = toY(l.y);
+      const radius = 18;
+      const isCw = l.mag < 0;
+      const startA = isCw ? Math.PI * 1.15 : Math.PI * 1.85;
+      const endA = isCw ? Math.PI * 2.55 : Math.PI * 0.45;
+      const segs = 28;
+      let prevX = mx + Math.cos(startA) * radius;
+      let prevY = my + Math.sin(startA) * radius;
+      for (let s = 1; s <= segs; s++) {
+        const a = startA + ((endA - startA) * s) / segs;
+        const nx = mx + Math.cos(a) * radius;
+        const ny = my + Math.sin(a) * radius;
+        drawLine(prevX, prevY, nx, ny, 1, 124, 58, 237);
+        prevX = nx;
+        prevY = ny;
+      }
+      const tangAngle = isCw ? endA + Math.PI / 2 : endA - Math.PI / 2;
+      drawLine(
+        prevX,
+        prevY,
+        prevX - Math.cos(tangAngle - 0.5) * 8,
+        prevY - Math.sin(tangAngle - 0.5) * 8,
+        1,
+        124,
+        58,
+        237
+      );
+      drawLine(
+        prevX,
+        prevY,
+        prevX - Math.cos(tangAngle + 0.5) * 8,
+        prevY - Math.sin(tangAngle + 0.5) * 8,
+        1,
+        124,
+        58,
+        237
+      );
+      drawText(`M=${l.mag.toFixed(0)}`, mx + 22, my - 6, 2, 109, 40, 217);
+      continue;
+    }
+
     const sx = toX(l.x);
     const sy = toY(l.y);
-    if (l.fx && Math.abs(l.fx) > 1e-3) {
-      const dir = l.fx > 0 ? 1 : -1;
-      const tipX = sx + dir * 34;
-      drawLine(sx + dir * 5, sy, tipX, sy, 1, 220, 38, 38);
-      drawLine(tipX, sy, tipX - dir * 8, sy - 5, 1, 220, 38, 38);
-      drawLine(tipX, sy, tipX - dir * 8, sy + 5, 1, 220, 38, 38);
-    }
-    if (l.fy && Math.abs(l.fy) > 1e-3) {
-      const isDown = l.fy < 0;
-      const tailY = isDown ? sy - 38 : sy + 38;
-      const tipY = isDown ? sy - 6 : sy + 6;
-      const headDir = isDown ? -1 : 1;
-      drawLine(sx, tailY, sx, tipY, 1, 220, 38, 38);
-      drawLine(sx, tipY, sx - 5, tipY + headDir * 8, 1, 220, 38, 38);
-      drawLine(sx, tipY, sx + 5, tipY + headDir * 8, 1, 220, 38, 38);
+    const fx = l.fx ?? 0;
+    const fy = l.fy ?? 0;
+    const fMag = Math.hypot(fx, fy);
+    if (fMag <= 1e-3) continue;
+
+    if (l.kind === 'point') {
+      // Arbitrary angle unit vector in screen coordinates (+x right, -fy down)
+      const ux = fx / fMag;
+      const uy = -fy / fMag;
+      const tipX = sx - ux * 5;
+      const tipY = sy - uy * 5;
+      const tailX = sx - ux * 42;
+      const tailY = sy - uy * 42;
+      drawLine(tailX, tailY, tipX, tipY, 1, 220, 38, 38);
+      const px = -uy;
+      const py = ux;
+      drawLine(tipX, tipY, tipX - ux * 8 + px * 5, tipY - uy * 8 + py * 5, 1, 220, 38, 38);
+      drawLine(tipX, tipY, tipX - ux * 8 - px * 5, tipY - uy * 8 - py * 5, 1, 220, 38, 38);
+      drawText(fMag.toFixed(0), tailX - ux * 14 - 8, tailY - uy * 12 - 5, 2, 220, 38, 38);
+    } else {
+      if (Math.abs(fx) > 1e-3) {
+        const dir = fx > 0 ? 1 : -1;
+        const tailX = sx - dir * 36;
+        const tipX = sx - dir * 5;
+        drawLine(tailX, sy, tipX, sy, 1, 220, 38, 38);
+        drawLine(tipX, sy, tipX - dir * 8, sy - 5, 1, 220, 38, 38);
+        drawLine(tipX, sy, tipX - dir * 8, sy + 5, 1, 220, 38, 38);
+        drawText(Math.abs(fx).toFixed(0), dir > 0 ? tailX - 22 : tailX + 4, sy - 12, 2, 220, 38, 38);
+      }
+      if (Math.abs(fy) > 1e-3) {
+        const isDown = fy < 0;
+        const pullBelow = isDown && Boolean(l.placeBelow);
+        const tailY = pullBelow ? sy + 5 : isDown ? sy - 38 : sy + 38;
+        const tipY = pullBelow ? sy + 38 : isDown ? sy - 5 : sy + 5;
+        const headDir = isDown ? -1 : 1;
+        drawLine(sx, tailY, sx, tipY, 1, 220, 38, 38);
+        drawLine(sx, tipY, sx - 5, tipY + headDir * 8, 1, 220, 38, 38);
+        drawLine(sx, tipY, sx + 5, tipY + headDir * 8, 1, 220, 38, 38);
+        drawText(
+          Math.abs(fy).toFixed(0),
+          sx - 10,
+          pullBelow ? tipY + 6 : isDown ? tailY - 14 : tailY + 6,
+          2,
+          220,
+          38,
+          38
+        );
+      }
     }
   }
 

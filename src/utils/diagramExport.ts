@@ -61,9 +61,9 @@ export async function renderReportDiagramPng(
   const isDense = model.members.length > 8 || model.nodes.length > 10;
 
   const padL = isDense ? 145 : 110;
-  const padR = isDense ? 145 : 110;
-  const padT = isPureHorizontalBeam ? 85 : isTall ? 108 : 96;
-  const padB = isPureHorizontalBeam ? 90 : isTall ? 108 : 96;
+  const padR = isDense ? 155 : 115;
+  const padT = isPureHorizontalBeam ? 90 : isTall ? 116 : 112;
+  const padB = isPureHorizontalBeam ? 95 : isTall ? 116 : 110;
   const drawW = width - padL - padR;
   const drawH = height - padT - padB;
 
@@ -631,11 +631,16 @@ export async function renderReportDiagramPng(
         ctx.lineTo(sxEnd - ux * 9 - perpX * 4.5, syEnd - uy * 9 - perpY * 4.5);
         ctx.closePath();
         ctx.fill();
+        const textAnchor = Math.abs(ux) > 0.45 ? (ux > 0 ? 'right' : 'left') : 'center';
         ctx.font = 'bold 12px monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(`P=${l.magnitude} kN`, sxStart - ux * 12, syStart - uy * 12);
+        ctx.textAlign = textAnchor;
+        ctx.fillText(
+          `P=${Math.abs(l.magnitude)} kN`,
+          sxStart - ux * 8,
+          syStart - uy * 8 + (Math.abs(uy) < 0.35 ? 4 : uy > 0 ? -4 : 14)
+        );
       } else if (l.type === 'nodal') {
-        if (Math.abs(l.fx) <= 1e-3 && Math.abs(l.fy) <= 1e-3) continue;
+        if (Math.abs(l.fx) <= 1e-3 && Math.abs(l.fy) <= 1e-3 && Math.abs(l.mz) <= 1e-3) continue;
         const nd = model.nodes.find((n) => n.id === l.nodeId);
         if (!nd) continue;
         const px = toX(nd.x);
@@ -647,8 +652,8 @@ export async function renderReportDiagramPng(
 
         if (Math.abs(l.fx) > 1e-3) {
           const dir = l.fx > 0 ? 1 : -1;
-          const xStart = px + dir * 6;
-          const xTip = px + dir * 42;
+          const xStart = px - dir * 42;
+          const xTip = px - dir * 6;
           ctx.beginPath();
           ctx.moveTo(xStart, py);
           ctx.lineTo(xTip, py);
@@ -659,15 +664,28 @@ export async function renderReportDiagramPng(
           ctx.lineTo(xTip - dir * 8, py + 4);
           ctx.closePath();
           ctx.fill();
-          ctx.textAlign = dir > 0 ? 'left' : 'right';
-          ctx.fillText(`${Math.abs(l.fx).toFixed(0)} kN`, xTip + dir * 6, py + 4);
+          ctx.textAlign = dir > 0 ? 'right' : 'left';
+          ctx.fillText(`${Math.abs(l.fx).toFixed(0)} kN`, xStart - dir * 6, py + 4);
         }
         if (Math.abs(l.fy) > 1e-3) {
           const isDown = l.fy < 0;
-          const yStart = isDown ? py - 46 : py + 46;
-          const yTip = isDown ? py - 6 : py + 6;
+          const hasMemberAbove = model.members.some((mm) => {
+            const otherId =
+              mm.startNodeId === nd.id ? mm.endNodeId : mm.endNodeId === nd.id ? mm.startNodeId : '';
+            const other = otherId ? model.nodes.find((nn) => nn.id === otherId) : undefined;
+            return Boolean(other && other.y > nd.y + 0.2 && Math.abs(other.x - nd.x) < 0.25);
+          });
+          const hasMemberBelow = model.members.some((mm) => {
+            const otherId =
+              mm.startNodeId === nd.id ? mm.endNodeId : mm.endNodeId === nd.id ? mm.startNodeId : '';
+            const other = otherId ? model.nodes.find((nn) => nn.id === otherId) : undefined;
+            return Boolean(other && other.y < nd.y - 0.2 && Math.abs(other.x - nd.x) < 0.25);
+          });
+          const pullDownBelow = isDown && nd.support === 'none' && hasMemberAbove && !hasMemberBelow;
+          const yStart = pullDownBelow ? py + 6 : isDown ? py - 46 : py + 46;
+          const yTip = pullDownBelow ? py + 44 : isDown ? py - 6 : py + 6;
           const headDir = isDown ? 1 : -1;
-          const staggerOffset = (nodalVertIdx % 2) * (isDown ? -14 : 14);
+          const staggerOffset = (nodalVertIdx % 2) * (isDown && !pullDownBelow ? -14 : 14);
           nodalVertIdx += 1;
           ctx.beginPath();
           ctx.moveTo(px, yStart);
@@ -683,8 +701,34 @@ export async function renderReportDiagramPng(
           ctx.fillText(
             `${Math.abs(l.fy).toFixed(0)} kN`,
             px,
-            (isDown ? yStart - 8 : yStart + 14) + staggerOffset
+            (pullDownBelow ? yTip + 14 : isDown ? yStart - 8 : yStart + 14) + staggerOffset
           );
+        }
+        if (Math.abs(l.mz) > 1e-3) {
+          const isCw = l.mz < 0;
+          const rArc = 16;
+          const aStart = isCw ? Math.PI * 1.15 : Math.PI * 1.85;
+          const aEnd = isCw ? Math.PI * 2.55 : Math.PI * 0.45;
+          ctx.strokeStyle = '#7C3AED';
+          ctx.fillStyle = '#7C3AED';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(px, py, rArc, aStart, aEnd, !isCw);
+          ctx.stroke();
+          const xE = px + Math.cos(aEnd) * rArc;
+          const yE = py + Math.sin(aEnd) * rArc;
+          const tang = isCw ? aEnd + Math.PI / 2 : aEnd - Math.PI / 2;
+          const tx = Math.cos(tang);
+          const ty = Math.sin(tang);
+          ctx.beginPath();
+          ctx.moveTo(xE, yE);
+          ctx.lineTo(xE - tx * 8 - ty * 4, yE - ty * 8 + tx * 4);
+          ctx.lineTo(xE - tx * 8 + ty * 4, yE - ty * 8 - tx * 4);
+          ctx.closePath();
+          ctx.fill();
+          ctx.font = 'bold 11px monospace';
+          ctx.textAlign = 'left';
+          ctx.fillText(`M=${Math.abs(l.mz).toFixed(1)} kNm`, px + rArc + 6, py - 8);
         }
       } else if (l.type === 'moment') {
         if (Math.abs(l.magnitude) < 1e-4) continue;
@@ -695,15 +739,41 @@ export async function renderReportDiagramPng(
         if (!n1 || !n2) continue;
         const mx = toX(n1.x + l.positionRatio * (n2.x - n1.x));
         const my = toY(n1.y + l.positionRatio * (n2.y - n1.y));
+        const isCw = l.magnitude < 0;
+        const rArc = 16;
+        const aStart = isCw ? Math.PI * 1.15 : Math.PI * 1.85;
+        const aEnd = isCw ? Math.PI * 2.55 : Math.PI * 0.45;
         ctx.strokeStyle = '#7C3AED';
         ctx.fillStyle = '#7C3AED';
-        ctx.lineWidth = 2.2;
+        ctx.lineWidth = 2.4;
         ctx.beginPath();
-        ctx.arc(mx, my, 16, Math.PI * 0.25, Math.PI * 1.65);
+        ctx.arc(mx, my, rArc, aStart, aEnd, !isCw);
         ctx.stroke();
-        ctx.font = 'bold 12px monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(`M=${l.magnitude} kNm`, mx, my - 24);
+        const xE = mx + Math.cos(aEnd) * rArc;
+        const yE = my + Math.sin(aEnd) * rArc;
+        const tang = isCw ? aEnd + Math.PI / 2 : aEnd - Math.PI / 2;
+        const tx = Math.cos(tang);
+        const ty = Math.sin(tang);
+        ctx.beginPath();
+        ctx.moveTo(xE, yE);
+        ctx.lineTo(xE - tx * 8 - ty * 4, yE - ty * 8 + tx * 4);
+        ctx.lineTo(xE - tx * 8 + ty * 4, yE - ty * 8 - tx * 4);
+        ctx.closePath();
+        ctx.fill();
+        const isVerticalCol = Math.abs(n2.x - n1.x) < 0.25;
+        ctx.font = 'bold 11px monospace';
+        if (isVerticalCol) {
+          const fitsRight = mx + rArc + 115 < width - 20;
+          ctx.textAlign = fitsRight ? 'left' : 'right';
+          ctx.fillText(
+            `M=${Math.abs(l.magnitude).toFixed(1)} kNm (${isCw ? 'CW' : 'CCW'})`,
+            fitsRight ? mx + rArc + 6 : mx - rArc - 6,
+            my + 4
+          );
+        } else {
+          ctx.textAlign = 'center';
+          ctx.fillText(`M=${Math.abs(l.magnitude).toFixed(1)} kNm (${isCw ? 'CW' : 'CCW'})`, mx, my - 24);
+        }
       } else if (l.type === 'distributed') {
         if (Math.abs(l.startMag) < 1e-4 && Math.abs(l.endMag) < 1e-4) continue;
         const m = model.members.find((mm) => mm.id === l.memberId);

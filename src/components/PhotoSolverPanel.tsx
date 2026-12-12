@@ -107,17 +107,25 @@ export function PhotoSolverPanel({
           canvas.width = targetW;
           canvas.height = targetH;
           const ctx = canvas.getContext('2d');
-          const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-          const compressedUrl = ctx
-            ? (() => {
-                ctx.fillStyle = '#ffffff';
-                ctx.fillRect(0, 0, targetW, targetH);
-                ctx.drawImage(img, 0, 0, targetW, targetH);
-                return outMime === 'image/png'
-                  ? canvas.toDataURL('image/png')
-                  : canvas.toDataURL('image/jpeg', 0.95);
-              })()
-            : dataUrl;
+          let outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+          let compressedUrl = dataUrl;
+          if (ctx) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, targetW, targetH);
+            ctx.drawImage(img, 0, 0, targetW, targetH);
+            compressedUrl =
+              outMime === 'image/png'
+                ? canvas.toDataURL('image/png')
+                : canvas.toDataURL('image/jpeg', 0.92);
+            // Keep payload well under 4.5 MB serverless body limit while staying sharp for OCR
+            if (compressedUrl.length > 2_800_000) {
+              outMime = 'image/jpeg';
+              compressedUrl = canvas.toDataURL('image/jpeg', 0.9);
+              if (compressedUrl.length > 2_800_000) {
+                compressedUrl = canvas.toDataURL('image/jpeg', 0.8);
+              }
+            }
+          }
           const mime = ctx ? outMime : file.type || 'image/png';
           setUploadedPreview(compressedUrl);
           setUploadedMime(mime);
@@ -220,7 +228,24 @@ export function PhotoSolverPanel({
       try {
         data = JSON.parse(rawText);
       } catch {
-        data = { error: rawText || 'Respons server tidak valid.' };
+        const trimmed = rawText.trim();
+        if (res.status === 404 || trimmed.includes('NOT_FOUND')) {
+          data = {
+            error:
+              'Layanan AI OCR (/api/ai/recognize) tidak ditemukan (404). Pastikan server API aktif dan deployment terbaru sudah menyertakan endpoint /api serta GEMINI_API_KEY.',
+          };
+        } else if (res.status === 413) {
+          data = {
+            error:
+              'Ukuran foto atau PDF melebihi batas unggahan server (413). Silakan gunakan foto dengan resolusi atau ukuran lebih kecil.',
+          };
+        } else if (trimmed.startsWith('<')) {
+          data = {
+            error: `Server mengembalikan respons tidak terduga (${res.status}). Silakan coba lagi sebentar.`,
+          };
+        } else {
+          data = { error: trimmed || 'Respons server tidak valid.' };
+        }
       }
       if (!res.ok) {
         const msg =

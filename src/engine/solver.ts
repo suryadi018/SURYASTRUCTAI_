@@ -474,13 +474,22 @@ export function solveStructure(model: StructuralModel): AnalysisResult {
   const internalNodes: InternalNode[] = [];
   const originalNodeIdxMap = new Map<string, number>();
 
+  const flexuralOverrideSet = new Set<string>();
+  for (const l of model.loads) {
+    if (l.type !== 'nodal' && l.memberId) {
+      flexuralOverrideSet.add(l.memberId);
+    }
+  }
+
   for (const n of model.nodes) {
     const idx = internalNodes.length;
     originalNodeIdxMap.set(n.id, idx);
     const connectedMembers = model.members.filter(
       (m) => m.startNodeId === n.id || m.endNodeId === n.id
     );
-    const allTruss = connectedMembers.length > 0 && connectedMembers.every((m) => m.memberType === 'truss');
+    const allTruss =
+      connectedMembers.length > 0 &&
+      connectedMembers.every((m) => m.memberType === 'truss' && !flexuralOverrideSet.has(m.id));
     internalNodes.push({
       id: n.id,
       label: n.label,
@@ -511,13 +520,13 @@ export function solveStructure(model: StructuralModel): AnalysisResult {
     const cos = (ne.x - ns.x) / totalLen;
     const sin = (ne.y - ns.y) / totalLen;
     const angleRad = Math.atan2(ne.y - ns.y, ne.x - ns.x);
-    const isTruss = member.memberType === 'truss';
-
-    const splitSet = new Set<number>([0, 1]);
     const memberLoads = model.loads.filter(
       (l): l is PointLoad | DistributedLoad | MomentLoad =>
         l.type !== 'nodal' && l.memberId === member.id
     );
+    const isTruss = member.memberType === 'truss' && memberLoads.length === 0;
+
+    const splitSet = new Set<number>([0, 1]);
 
     if (!isTruss) {
       for (let i = 1; i < meshCount; i++) {

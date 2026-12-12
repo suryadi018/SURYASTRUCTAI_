@@ -57,7 +57,17 @@ export function TutorChatPanel({ model, result }: TutorChatPanelProps) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ modelSummary, solverContext }),
       });
-      const data = await res.json();
+      const raw = await res.text();
+      let data: TutorAnalogyData & { error?: string };
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        throw new Error(
+          res.status === 404
+            ? 'Layanan AI Tutor (/api/ai/tutor-analogy) tidak ditemukan (404).'
+            : `Respons server tidak valid (${res.status}).`
+        );
+      }
       if (!res.ok) throw new Error(data.error || 'Gagal membuat analogi AI.');
       setAnalogy(data);
     } catch (err: unknown) {
@@ -88,9 +98,19 @@ export function TutorChatPanel({ model, result }: TutorChatPanelProps) {
           solverContext,
         }),
       });
-      const data = await res.json();
+      const raw = await res.text();
+      let data: { reply?: string; error?: string };
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        throw new Error(
+          res.status === 404
+            ? 'Layanan AI Chat (/api/ai/chat) tidak ditemukan (404).'
+            : `Respons server tidak valid (${res.status}).`
+        );
+      }
       if (!res.ok) throw new Error(data.error || 'Chat gagal.');
-      setMessages((prev) => [...prev, { role: 'assistant', text: data.reply }]);
+      setMessages((prev) => [...prev, { role: 'assistant', text: data.reply || '' }]);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Gagal menghubungi AI Tutor.';
       setMessages((prev) => [
