@@ -1,0 +1,146 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'studentName', 'nim', 'course',
+          'lecturer', 'department', 'faculty', 'university', 'academicYear',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 256
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 120))
+        && (!('nim' in data) || (data.nim is string && data.nim.size() <= 40))
+        && (!('course' in data) || (data.course is string && data.course.size() <= 120))
+        && (!('lecturer' in data) || (data.lecturer is string && data.lecturer.size() <= 120))
+        && (!('department' in data) || (data.department is string && data.department.size() <= 120))
+        && (!('faculty' in data) || (data.faculty is string && data.faculty.size() <= 120))
+        && (!('university' in data) || (data.university is string && data.university.size() <= 160))
+        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStructuralProject(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'structureType', 'model', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'course', 'structureType', 'problemText',
+          'model', 'summary', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('course' in data) || (data.course is string && data.course.size() <= 120))
+        && data.structureType in ['beam', 'cantilever', 'overhang', 'continuous_beam', 'frame', 'truss']
+        && (!('problemText' in data) || (data.problemText is string && data.problemText.size() <= 5000))
+        && data.model is map
+        && (!('summary' in data) || data.summary is map)
+        && data.status in ['draft', 'solved', 'reported']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGeneratedReport(data) {
+      return data.keys().hasAll(['ownerId', 'projectId', 'assignmentTitle', 'studentName', 'format', 'createdAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'projectId', 'assignmentTitle', 'studentName',
+          'nim', 'course', 'university', 'format', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.projectId is string && isValidId(data.projectId)
+        && data.assignmentTitle is string && data.assignmentTitle.size() >= 1 && data.assignmentTitle.size() <= 200
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && (!('nim' in data) || (data.nim is string && data.nim.size() <= 40))
+        && (!('course' in data) || (data.course is string && data.course.size() <= 120))
+        && (!('university' in data) || (data.university is string && data.university.size() <= 160))
+        && data.format in ['docx', 'pdf']
+        && data.createdAt is timestamp;
+    }
+
+    // PII-Isolated User Profiles (Owner-only read/write, no list)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'email', 'studentName', 'nim', 'course',
+          'lecturer', 'department', 'faculty', 'university', 'academicYear', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Structural Projects (Owner-isolated CRUD + Secure List Query)
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(projectId)
+        && isSignedIn()
+        && isValidStructuralProject(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(projectId)
+        && isSignedIn()
+        && existing().ownerId == request.auth.uid
+        && isValidStructuralProject(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'course', 'structureType', 'problemText', 'model', 'summary', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(projectId) && isSignedIn() && existing().ownerId == request.auth.uid;
+    }
+
+    // Generated Reports History (Owner-isolated + Relational Parent Consistency)
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(reportId)
+        && isSignedIn()
+        && isValidGeneratedReport(incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/projects/$(incoming().projectId))
+        && get(/databases/$(database)/documents/projects/$(incoming().projectId)).data.ownerId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isValidId(reportId) && isSignedIn() && existing().ownerId == request.auth.uid;
+    }
+  }
+}

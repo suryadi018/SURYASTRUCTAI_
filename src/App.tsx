@@ -1,0 +1,1044 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  LayoutDashboard,
+  Camera,
+  Calculator,
+  Activity,
+  Box,
+  GraduationCap,
+  FolderKanban,
+  FileText,
+  History,
+  Settings,
+  Sun,
+  Moon,
+  LogIn,
+  LogOut,
+  Menu,
+  X,
+  Upload,
+  Play,
+  Save,
+  ExternalLink,
+  Scissors,
+  CheckCircle2,
+  MessageCircle,
+  Send,
+} from 'lucide-react';
+import { SAMPLE_MODELS } from './engine/presets';
+import { solveStructure } from './engine/solver';
+import type { StructuralModel, StudentIdentity } from './engine/types';
+import {
+  auth,
+  deleteUserProject,
+  fetchUserIdentity,
+  listUserProjects,
+  listUserReports,
+  onAuthStateChanged,
+  recordUserReport,
+  saveUserProject,
+  signInWithGoogle,
+  signOutUser,
+  testConnection,
+  upsertUserProfile,
+  type SavedProjectRecord,
+  type SavedReportRecord,
+  type User,
+} from './lib/firebase';
+import { PhotoSolverPanel } from './components/PhotoSolverPanel';
+import type { DiagramMode } from './components/SvgDiagramCanvas';
+import { AnalysisLabDiagrams } from './components/AnalysisLabDiagrams';
+import { SolutionStepsPanel } from './components/SolutionStepsPanel';
+import { SectionCutPanel } from './components/SectionCutPanel';
+import { FemLabPanel } from './components/FemLabPanel';
+import { TutorChatPanel } from './components/TutorChatPanel';
+import { CalculatorPanel } from './components/CalculatorPanel';
+import { ReportGeneratorPanel } from './components/ReportGeneratorPanel';
+import { ProjectsHistoryPanel } from './components/ProjectsHistoryPanel';
+import { SettingsAboutPanel } from './components/SettingsAboutPanel';
+
+type NavSection =
+  | 'dashboard'
+  | 'photo_solver'
+  | 'calculator'
+  | 'analysis_lab'
+  | 'fem_viewer'
+  | 'tutor'
+  | 'projects'
+  | 'report'
+  | 'history'
+  | 'wa_report'
+  | 'settings';
+
+type AnalysisSubTab = 'diagrams' | 'steps' | 'section_cut';
+
+const LOCAL_PROJECTS_KEY = 'suryastruct_projects_v1';
+const LOCAL_REPORTS_KEY = 'suryastruct_reports_v1';
+const LOCAL_IDENTITY_KEY = 'suryastruct_identity_v1';
+
+const DEFAULT_IDENTITY: StudentIdentity = {
+  studentName: '',
+  nim: '',
+  assignmentTitle: 'Laporan Analisis Struktur',
+  course: 'Mekanika Teknik & Analisis Struktur',
+  lecturer: '',
+  department: 'Teknik Sipil',
+  faculty: 'Fakultas Teknik',
+  university: '',
+  academicYear: '2026/2027',
+  submissionDate: new Date().toISOString().slice(0, 10),
+};
+
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error.message };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center p-6 bg-slate-950 text-slate-100">
+          <div className="max-w-md p-6 rounded-xl border border-rose-500/40 bg-slate-900 space-y-3">
+            <h1 className="text-lg font-bold text-rose-400">Terjadi Kesalahan Aplikasi</h1>
+            <p className="text-sm text-slate-300">{this.state.message}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-lg bg-cyan-500 text-slate-950 text-xs font-bold"
+            >
+              Muat Ulang Halaman
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export default function App() {
+  const [isDark, setIsDark] = useState(true);
+  const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
+  const [analysisTab, setAnalysisTab] = useState<AnalysisSubTab>('diagrams');
+  const [diagramMode, setDiagramMode] = useState<DiagramMode>('ALL');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [model, setModel] = useState<StructuralModel>(SAMPLE_MODELS[0]);
+  const [activeProjectId, setActiveProjectId] = useState<string>(SAMPLE_MODELS[0].id);
+
+  const [forceUnit, setForceUnit] = useState<'kN' | 'N'>('kN');
+  const [lengthUnit, setLengthUnit] = useState<'m' | 'mm'>('m');
+
+  const [identity, setIdentity] = useState<StudentIdentity>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_IDENTITY_KEY);
+      return saved ? { ...DEFAULT_IDENTITY, ...JSON.parse(saved) } : DEFAULT_IDENTITY;
+    } catch {
+      return DEFAULT_IDENTITY;
+    }
+  });
+
+  const [projects, setProjects] = useState<SavedProjectRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_PROJECTS_KEY);
+      if (saved) return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+    const now = new Date().toISOString();
+    return SAMPLE_MODELS.slice(0, 3).map((m) => {
+      const r = solveStructure(m);
+      return {
+        id: m.id,
+        ownerId: 'local',
+        title: m.title,
+        course: m.course,
+        structureType: m.structureType,
+        problemText: m.problemText,
+        model: m,
+        summary: r.summary,
+        status: 'solved',
+        createdAt: now,
+        updatedAt: now,
+      };
+    });
+  });
+
+  const [reports, setReports] = useState<SavedReportRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_REPORTS_KEY);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [user, setUser] = useState<User | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [waCategory, setWaCategory] = useState<string>('Kendala Teknis / Bug');
+  const [waNote, setWaNote] = useState<string>('');
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => setToastMsg(null), 2800);
+  };
+
+  // Sync dark class on html element
+  useEffect(() => {
+    if (isDark) {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+  }, [isDark]);
+
+  // Support ?autostart=1 skipping directly to AI Photo Solver workspace if needed
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') {
+      setActiveNav('photo_solver');
+    }
+  }, []);
+
+  // Firebase Auth & Connection Bootstrap
+  useEffect(() => {
+    testConnection();
+    const unsub = onAuthStateChanged(auth, async (u) => {
+      setUser(u);
+      if (u) {
+        try {
+          await upsertUserProfile(u, identity);
+          const remoteId = await fetchUserIdentity(u.uid);
+          if (remoteId && (remoteId.studentName || remoteId.nim)) {
+            setIdentity((prev) => ({
+              ...prev,
+              ...remoteId,
+            }));
+          }
+          const remoteProjs = await listUserProjects(u.uid);
+          if (remoteProjs.length > 0) {
+            setProjects(remoteProjs);
+          }
+          const remoteReports = await listUserReports(u.uid);
+          if (remoteReports.length > 0) {
+            setReports(remoteReports);
+          }
+        } catch (err) {
+          console.error('Sync profile/projects warning:', err);
+        }
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Deterministic live computational solver
+  const result = useMemo(() => solveStructure(model), [model]);
+
+  const handleSaveIdentity = async (next: StudentIdentity) => {
+    setIdentity(next);
+    try {
+      localStorage.setItem(LOCAL_IDENTITY_KEY, JSON.stringify(next));
+    } catch {
+      // ignore quota
+    }
+    if (user) {
+      try {
+        await upsertUserProfile(user, next);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+    showToast('Identitas mahasiswa tersimpan.');
+  };
+
+  const handleSaveCurrentProject = async () => {
+    const now = new Date().toISOString();
+    const record: SavedProjectRecord = {
+      id: activeProjectId || `proj_${Date.now()}`,
+      ownerId: user?.uid || 'local',
+      title: model.title,
+      course: model.course || 'Analisis Struktur',
+      structureType: model.structureType,
+      problemText: model.problemText,
+      model,
+      summary: result.summary,
+      status: result.valid ? 'solved' : 'draft',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const nextList = [record, ...projects.filter((p) => p.id !== record.id)];
+    setProjects(nextList);
+    setActiveProjectId(record.id);
+    try {
+      localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(nextList));
+    } catch {
+      // ignore
+    }
+
+    if (user) {
+      try {
+        await saveUserProject(user.uid, record);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+    showToast(`Proyek "${model.title}" berhasil disimpan.`);
+  };
+
+  const handleDeleteProject = async (id: string) => {
+    const nextList = projects.filter((p) => p.id !== id);
+    setProjects(nextList);
+    try {
+      localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(nextList));
+    } catch {
+      // ignore
+    }
+    if (user) {
+      try {
+        await deleteUserProject(id);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+    showToast('Proyek dihapus.');
+  };
+
+  const handleOpenProject = (proj: SavedProjectRecord) => {
+    setModel(proj.model);
+    setActiveProjectId(proj.id);
+    setActiveNav('analysis_lab');
+    setAnalysisTab('diagrams');
+  };
+
+  const handleReportRecorded = async (format: 'docx' | 'pdf' | 'xlsx') => {
+    if (format === 'xlsx') {
+      showToast('File Excel (.XLSX) rumus link & plot A4 berhasil dibuat.');
+      return;
+    }
+    const rec: SavedReportRecord = {
+      id: `rep_${Date.now()}`,
+      ownerId: user?.uid || 'local',
+      projectId: activeProjectId || model.id,
+      assignmentTitle: identity.assignmentTitle || model.title,
+      studentName: identity.studentName || 'Mahasiswa Teknik Sipil',
+      nim: identity.nim || '-',
+      course: identity.course || model.course,
+      university: identity.university || '-',
+      format,
+      createdAt: new Date().toISOString(),
+    };
+    const next = [rec, ...reports];
+    setReports(next);
+    try {
+      localStorage.setItem(LOCAL_REPORTS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    if (user) {
+      try {
+        await recordUserReport(user.uid, rec);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+    showToast(`Laporan .${format.toUpperCase()} berhasil dibuat.`);
+  };
+
+  const navItems: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'photo_solver', label: 'AI Photo Solver', icon: Camera },
+    { id: 'calculator', label: 'Structural Calculator', icon: Calculator },
+    { id: 'analysis_lab', label: 'Analysis Lab', icon: Activity },
+    { id: 'fem_viewer', label: 'FEM Viewer', icon: Box },
+    { id: 'tutor', label: 'Engineering Tutor', icon: GraduationCap },
+    { id: 'projects', label: 'My Projects', icon: FolderKanban },
+    { id: 'report', label: 'Report Generator', icon: FileText },
+    { id: 'history', label: 'History', icon: History },
+    { id: 'wa_report', label: 'Report / WA Surya', icon: MessageCircle },
+    { id: 'settings', label: 'Settings', icon: Settings },
+  ];
+
+  const activeNavLabel = navItems.find((n) => n.id === activeNav)?.label || 'Dashboard';
+
+  return (
+    <AppErrorBoundary>
+      <div className="min-h-screen flex bg-slate-50 dark:bg-[#070B14] text-slate-900 dark:text-slate-100">
+        {/* Desktop Sidebar */}
+        <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#090E1A]">
+          <div className="flex items-center gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+            <img
+              src="/src/assets/images/suryastruct_logo_mark_1796912365338.jpg"
+              alt="Logo SURYASTRUCT AI"
+              referrerPolicy="no-referrer"
+              className="w-9 h-9 rounded-lg object-cover border border-cyan-500/30 shrink-0"
+            />
+            <span className="font-display font-bold text-base tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+              SURYASTRUCT AI
+            </span>
+          </div>
+
+          <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1" aria-label="Menu Utama">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeNav === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveNav(item.id)}
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 font-semibold'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Compact Auth Footer in Sidebar */}
+          <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+            {user ? (
+              <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-900">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold truncate">{user.displayName || user.email}</p>
+                  <p className="text-[11px] text-slate-500 truncate">Cloud Sync Aktif</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => signOutUser()}
+                  aria-label="Keluar akun Google"
+                  className="p-1.5 rounded-md hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => signInWithGoogle().catch(() => showToast('Login popup dibatalkan.'))}
+                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <LogIn className="w-3.5 h-3.5 text-cyan-500" />
+                Masuk dengan Google
+              </button>
+            )}
+          </div>
+        </aside>
+
+        {/* Mobile Sidebar Drawer */}
+        {mobileMenuOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <div
+              className="fixed inset-0 bg-slate-950/70"
+              onClick={() => setMobileMenuOpen(false)}
+            />
+            <aside className="relative w-64 max-w-[80vw] bg-white dark:bg-[#090E1A] h-full flex flex-col border-r border-slate-200 dark:border-slate-800 z-10">
+              <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-200 dark:border-slate-800">
+                <span className="font-display font-bold text-sm">SURYASTRUCT AI</span>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label="Tutup Menu"
+                  className="p-1.5 rounded-md"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveNav(item.id);
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium ${
+                        activeNav === item.id
+                          ? 'bg-cyan-500/15 text-cyan-500 font-semibold'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+            </aside>
+          </div>
+        )}
+
+        {/* Main Content Column */}
+        <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+          {/* Top Bar with Prominent Social Media & Report Shortcut */}
+          <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#070B14]/95 backdrop-blur-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(true)}
+                  aria-label="Buka Menu Navigasi"
+                  className="lg:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-800 shrink-0"
+                >
+                  <Menu className="w-4 h-4" />
+                </button>
+                <div className="min-w-0">
+                  <h1 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {activeNavLabel} · <span className="text-slate-500 font-normal">{model.title}</span>
+                  </h1>
+                </div>
+              </div>
+
+              {/* Prominent Social Media Links (Moved to Top Header, Larger & Clearer) + Quick Actions */}
+              <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+                <a
+                  href="https://www.tiktok.com/@suryaacivilengginer"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 text-slate-900 dark:text-white text-xs sm:text-sm font-semibold hover:border-cyan-500 hover:text-cyan-600 dark:hover:text-cyan-400 transition-colors whitespace-nowrap"
+                >
+                  <span>TikTok @suryaacivilengginer</span>
+                  <ExternalLink className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
+                </a>
+                <a
+                  href="https://www.instagram.com/ssuryadii__/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs sm:text-sm font-semibold hover:bg-blue-500/20 transition-colors whitespace-nowrap"
+                >
+                  <span>Instagram @ssuryadii__</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setActiveNav('wa_report')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs sm:text-sm font-semibold hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
+                >
+                  <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>WA 0858-2340-4991</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveCurrentProject}
+                  className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Save className="w-3.5 h-3.5 text-cyan-500" />
+                  Simpan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsDark((d) => !d)}
+                  aria-label="Ganti Tema Terang atau Gelap"
+                  className="p-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+                >
+                  {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-blue-600" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveNav('report')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  Laporan Word/Excel
+                </button>
+              </div>
+            </div>
+          </header>
+
+          {/* Toast Feedback */}
+          {toastMsg && (
+            <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg bg-slate-900 dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-semibold shadow-lg flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4" />
+              {toastMsg}
+            </div>
+          )}
+
+          {/* Main Workspace Viewport */}
+          <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto space-y-6">
+            {/* 1. DASHBOARD */}
+            {activeNav === 'dashboard' && (
+              <div className="space-y-6">
+                {/* Hero Banner Split */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] overflow-hidden">
+                  <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-6">
+                    <div className="space-y-3">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
+                        SURYASTRUCT AI · Structural Engineering Laboratory
+                      </p>
+                      <h2 className="text-2xl sm:text-3xl font-display font-bold text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
+                        Welcome to SuryaStruct AI
+                      </h2>
+                      <p className="text-sm sm:text-base font-medium text-blue-600 dark:text-cyan-300">
+                        Understand Structures. Visualize Forces. Master Engineering.
+                      </p>
+                      <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
+                        An intelligent structural engineering platform that transforms complex engineering problems into understandable calculations, interactive simulations, and professional academic reports.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setActiveNav('photo_solver')}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Upload className="w-4 h-4" /> Upload Your Problem
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveNav('photo_solver')}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Camera className="w-4 h-4" /> Take a Photo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveNav('analysis_lab');
+                          setAnalysisTab('diagrams');
+                        }}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Play className="w-4 h-4 text-cyan-500" /> Start New Analysis
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-5 relative min-h-[240px] bg-slate-950 overflow-hidden">
+                    <img
+                      src="/src/assets/images/suryastruct_hero_blueprint_1796912365190.jpg"
+                      alt="Isometric finite element analysis steel truss bridge"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover object-center scale-[1.06] lg:absolute lg:inset-0"
+                    />
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0C1322]/75 via-transparent to-[#0C1322]/30 hidden dark:block" />
+                  </div>
+                </div>
+
+                {/* Active Model Solver Telemetry Row */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322]">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Klasifikasi Struktur</p>
+                    <p className="text-lg font-semibold text-slate-900 dark:text-slate-100 mt-1">
+                      {result.determinacy.classification}
+                    </p>
+                    <p className="text-xs font-mono text-cyan-600 dark:text-cyan-400 mt-1">
+                      {result.equilibriumCheck.balanced ? 'ΣF=0 & ΣM=0 Valid' : 'Perlu Periksa'}
+                    </p>
+                  </div>
+                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322]">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Momen Ekstrem |M|</p>
+                    <p className="text-2xl font-mono font-bold text-rose-600 dark:text-rose-400 mt-1">
+                      {Math.max(Math.abs(result.extrema.maxM), Math.abs(result.extrema.minM)).toFixed(2)}{' '}
+                      <span className="text-xs font-normal text-slate-400">kNm</span>
+                    </p>
+                    <p className="text-xs font-mono text-slate-500 mt-1">
+                      Q_max: {Math.max(Math.abs(result.extrema.maxQ), Math.abs(result.extrema.minQ)).toFixed(2)} kN
+                    </p>
+                  </div>
+                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322]">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Lendutan Maksimum</p>
+                    <p className="text-2xl font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+                      {result.extrema.maxDeflectionMM.toFixed(3)}{' '}
+                      <span className="text-xs font-normal text-slate-400">mm</span>
+                    </p>
+                    <p className="text-xs font-mono text-slate-500 mt-1">
+                      {result.femElements.length} Elemen FEM
+                    </p>
+                  </div>
+                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322]">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Tegangan Maksimum</p>
+                    <p className="text-2xl font-mono font-bold text-amber-600 dark:text-amber-400 mt-1">
+                      {result.extrema.maxStressMPa.toFixed(2)}{' '}
+                      <span className="text-xs font-normal text-slate-400">MPa</span>
+                    </p>
+                    <p className="text-xs font-mono text-slate-500 mt-1">
+                      {result.femNodes.length} Simpul FEM
+                    </p>
+                  </div>
+                </div>
+
+                {/* Quick Tools + Sample Cases */}
+                <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+                  <div className="xl:col-span-7 p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                        Quick Tools &amp; Studi Kasus Teknik Sipil
+                      </h3>
+                      <span className="text-xs text-slate-500">Klik untuk muat &amp; hitung langsung</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {SAMPLE_MODELS.map((preset, idx) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            setModel(preset);
+                            setActiveProjectId(preset.id);
+                            setActiveNav('analysis_lab');
+                            setAnalysisTab('diagrams');
+                          }}
+                          className={`p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-cyan-500 text-left transition-colors bg-slate-50/70 dark:bg-[#080D18] ${
+                            SAMPLE_MODELS.length % 2 === 1 && idx === SAMPLE_MODELS.length - 1
+                              ? 'sm:col-span-2'
+                              : ''
+                          }`}
+                        >
+                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            {preset.title}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            {preset.course} · {preset.nodes.length} Simpul · {preset.members.length} Elemen
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Recent Projects & Reports */}
+                  <div className="xl:col-span-5 p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                        Recent Projects &amp; Reports
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setActiveNav('projects')}
+                        className="text-xs font-medium text-cyan-600 dark:text-cyan-400 hover:underline"
+                      >
+                        Lihat Semua
+                      </button>
+                    </div>
+                    <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {projects.slice(0, 4).map((p) => (
+                        <div key={p.id} className="py-2.5 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                              {p.title}
+                            </p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {p.course} · {p.structureType}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenProject(p)}
+                            className="px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                          >
+                            Buka
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveNav('analysis_lab');
+                          setAnalysisTab('section_cut');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-900 text-xs font-medium hover:text-cyan-500"
+                      >
+                        <Scissors className="w-3.5 h-3.5" /> Interactive Section Cut
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveNav('fem_viewer')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-900 text-xs font-medium hover:text-cyan-500"
+                      >
+                        <Box className="w-3.5 h-3.5" /> 3D FEM Lab
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveNav('report')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-900 text-xs font-medium hover:text-cyan-500"
+                      >
+                        <FileText className="w-3.5 h-3.5" /> Word Generator
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 2. AI PHOTO SOLVER */}
+            {activeNav === 'photo_solver' && (
+              <PhotoSolverPanel
+                model={model}
+                onModelChange={setModel}
+                onSolve={() => {
+                  setActiveNav('analysis_lab');
+                  setAnalysisTab('diagrams');
+                }}
+              />
+            )}
+
+            {/* 3. STRUCTURAL CALCULATOR */}
+            {activeNav === 'calculator' && (
+              <CalculatorPanel
+                model={model}
+                result={result}
+                onApplyAndSolve={(next) => {
+                  setModel(next);
+                  setActiveProjectId(next.id);
+                }}
+              />
+            )}
+
+            {/* 4. ANALYSIS LAB (FBD/N/Q/M + 17-Step LaTeX + Interactive Section Cut) */}
+            {activeNav === 'analysis_lab' && (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-900">
+                    <button
+                      type="button"
+                      onClick={() => setAnalysisTab('diagrams')}
+                      className={`px-4 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        analysisTab === 'diagrams'
+                          ? 'bg-white dark:bg-cyan-500 text-slate-900 dark:text-slate-950 shadow-sm font-semibold'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Diagram FBD, N, Q, M
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAnalysisTab('steps')}
+                      className={`px-4 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        analysisTab === 'steps'
+                          ? 'bg-white dark:bg-cyan-500 text-slate-900 dark:text-slate-950 shadow-sm font-semibold'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Langkah Penyelesaian (17 Tahap)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAnalysisTab('section_cut')}
+                      className={`px-4 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        analysisTab === 'section_cut'
+                          ? 'bg-white dark:bg-cyan-500 text-slate-900 dark:text-slate-950 shadow-sm font-semibold'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Interactive Section Cut
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveNav('photo_solver')}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      Edit Model
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveNav('report')}
+                      className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
+                    >
+                      Ekspor ke Word (.DOCX)
+                    </button>
+                  </div>
+                </div>
+
+                {analysisTab === 'diagrams' && (
+                  <div className="space-y-6">
+                    <AnalysisLabDiagrams
+                      model={model}
+                      result={result}
+                      mode={diagramMode}
+                      onModeChange={setDiagramMode}
+                      forceUnit={forceUnit}
+                      lengthUnit={lengthUnit}
+                      isDark={isDark}
+                    />
+                    <SolutionStepsPanel model={model} result={result} identity={identity} />
+                  </div>
+                )}
+
+                {analysisTab === 'steps' && (
+                  <SolutionStepsPanel model={model} result={result} identity={identity} />
+                )}
+
+                {analysisTab === 'section_cut' && (
+                  <SectionCutPanel model={model} result={result} />
+                )}
+              </div>
+            )}
+
+            {/* 5. FEM VIEWER & STRUCTURAL ANIMATION */}
+            {activeNav === 'fem_viewer' && (
+              <FemLabPanel
+                model={model}
+                result={result}
+                onMeshRefinementChange={(meshRefinement) =>
+                  setModel({ ...model, meshRefinement })
+                }
+                isDark={isDark}
+              />
+            )}
+
+            {/* 6. ENGINEERING VISUAL TUTOR & AI CHAT */}
+            {activeNav === 'tutor' && <TutorChatPanel model={model} result={result} />}
+
+            {/* 7 & 9. MY PROJECTS & HISTORY */}
+            {(activeNav === 'projects' || activeNav === 'history') && (
+              <ProjectsHistoryPanel
+                projects={projects}
+                reports={reports}
+                activeProjectId={activeProjectId}
+                onSaveCurrent={handleSaveCurrentProject}
+                onOpenProject={handleOpenProject}
+                onDeleteProject={handleDeleteProject}
+                onNewProject={() => {
+                  const blank: StructuralModel = {
+                    ...SAMPLE_MODELS[0],
+                    id: `proj_${Date.now()}`,
+                    title: 'Proyek Struktur Baru',
+                  };
+                  setModel(blank);
+                  setActiveProjectId(blank.id);
+                  setActiveNav('photo_solver');
+                }}
+              />
+            )}
+
+            {/* 8. SURYA REPORT GENERATOR (.DOCX) */}
+            {activeNav === 'report' && (
+              <ReportGeneratorPanel
+                identity={identity}
+                onIdentityChange={setIdentity}
+                onSaveIdentity={handleSaveIdentity}
+                model={model}
+                result={result}
+                onReportRecorded={handleReportRecorded}
+              />
+            )}
+
+            {/* 9B. WHATSAPP REPORT & KONTAK SURYA MENU */}
+            {activeNav === 'wa_report' && (
+              <div className="max-w-3xl space-y-6">
+                <div className="p-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] space-y-5">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                        MENU REPORT &amp; BANTUAN LANGSUNG
+                      </p>
+                      <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+                        Laporkan Kendala atau Konsultasi via WhatsApp Surya
+                      </h2>
+                      <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+                        Nomor WhatsApp Resmi: <span className="font-mono font-bold text-slate-900 dark:text-white">0858-2340-4991</span> (+62 858-2340-4991)
+                      </p>
+                    </div>
+                    <a
+                      href="https://wa.me/6285823404991"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold transition-colors shrink-0"
+                    >
+                      <MessageCircle className="w-4 h-4" />
+                      Chat Langsung WA
+                    </a>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                    <label className="space-y-1.5">
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">Kategori Laporan / Pesan</span>
+                      <select
+                        value={waCategory}
+                        onChange={(e) => setWaCategory(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#070B14] px-3 py-2 text-sm"
+                      >
+                        <option value="Kendala Teknis / Bug">Kendala Teknis / Bug</option>
+                        <option value="Verifikasi Soal & Perhitungan">Verifikasi Soal &amp; Perhitungan</option>
+                        <option value="Laporan Word / Excel A4">Laporan Word / Excel A4</option>
+                        <option value="Saran Fitur Baru">Saran Fitur Baru</option>
+                      </select>
+                    </label>
+                    <div className="space-y-1.5">
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">Konteks Model Saat Ini</span>
+                      <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#070B14] px-3 py-2 text-xs text-slate-600 dark:text-slate-400 truncate">
+                        {model.title} ({model.structureType})
+                      </div>
+                    </div>
+                  </div>
+
+                  <label className="block space-y-1.5 text-xs">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300">Detail Pesan / Laporan Anda</span>
+                    <textarea
+                      rows={4}
+                      value={waNote}
+                      onChange={(e) => setWaNote(e.target.value)}
+                      placeholder="Tuliskan kendala aplikasi, tangkapan masalah soal, atau masukan fitur..."
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#070B14] px-3 py-2.5 text-sm"
+                    />
+                  </label>
+
+                  <a
+                    href={`https://wa.me/6285823404991?text=${encodeURIComponent(
+                      `Halo Surya (SURYASTRUCT AI),\nKategori: ${waCategory}\nModel: ${model.title}\nPesan: ${waNote || 'Saya ingin melaporkan / menanyakan tentang hasil analisis struktur.'}`
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold transition-colors"
+                  >
+                    <Send className="w-4 h-4" />
+                    Kirim Laporan via WhatsApp (0858-2340-4991)
+                  </a>
+                </div>
+              </div>
+            )}
+
+            {/* 10. SETTINGS & CREATOR ATTRIBUTION */}
+            {activeNav === 'settings' && (
+              <SettingsAboutPanel
+                isDark={isDark}
+                onToggleTheme={() => setIsDark((d) => !d)}
+                forceUnit={forceUnit}
+                lengthUnit={lengthUnit}
+                onUnitsChange={(f, l) => {
+                  setForceUnit(f);
+                  setLengthUnit(l);
+                }}
+              />
+            )}
+          </main>
+
+          {/* Clean Footer without social links (social links placed prominently in top header) */}
+          <footer className="border-t border-slate-200 dark:border-slate-800 px-6 py-3.5 bg-white dark:bg-[#090E1A]">
+            <div className="max-w-[1440px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <div>
+                <span className="font-semibold text-slate-800 dark:text-slate-200">SURYASTRUCT AI</span>
+                {' · '}
+                <span>Understand Structures. Visualize Forces. Master Engineering.</span>
+              </div>
+              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                Learn Engineering Smarter with Surya
+              </span>
+            </div>
+          </footer>
+        </div>
+      </div>
+    </AppErrorBoundary>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "SURYASTRUCT AI",
+  "description": "An intelligent structural engineering platform that transforms complex engineering problems into understandable calculations, interactive simulations, and professional academic reports.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

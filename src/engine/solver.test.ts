@@ -1,0 +1,385 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { solveStructure } from './solver';
+import { computeSectionCut } from './sectionCut';
+import { buildManualConclusion, buildManualSegments } from './steps';
+import { SAMPLE_MODELS } from './presets';
+import { generateExcelWorkbook } from '../reports/excelGenerator';
+import type { StructuralModel, StudentIdentity } from './types';
+
+test('Simply supported beam with center point load matches exact closed-form mechanics', () => {
+  const L = 6;
+  const P = 30; // kN
+  const E = 200; // GPa
+  const I = 10000; // cm^4 -> EI = 200 * 10000 * 0.01 = 20000 kNm^2
+  const EI = 20000;
+
+  const model: StructuralModel = {
+    id: 'test_ss_point',
+    title: 'Test SS Beam Point Load',
+    course: 'Statika',
+    structureType: 'beam',
+    materialName: 'Steel',
+    units: { force: 'kN', length: 'm' },
+    problemText: 'Test',
+    meshRefinement: 8,
+    assumptions: [],
+    nodes: [
+      { id: 'A', label: 'A', x: 0, y: 0, support: 'pin' },
+      { id: 'B', label: 'B', x: L, y: 0, support: 'roller' },
+    ],
+    members: [
+      { id: 'm1', label: 'AB', startNodeId: 'A', endNodeId: 'B', E, A: 50, I, h: 300, memberType: 'beam' },
+    ],
+    loads: [
+      { id: 'l1', type: 'point', memberId: 'm1', positionRatio: 0.5, magnitude: P, angleDeg: 90 },
+    ],
+  };
+
+  const res = solveStructure(model);
+  assert.equal(res.valid, true);
+  assert.equal(res.equilibriumCheck.balanced, true);
+  assert.equal(res.determinacy.classification, 'Statis Tertentu');
+
+  const rA = res.reactions.find((r) => r.nodeId === 'A')!;
+  const rB = res.reactions.find((r) => r.nodeId === 'B')!;
+  assert.ok(Math.abs(rA.Ry - 15) < 1e-4);
+  assert.ok(Math.abs(rB.Ry - 15) < 1e-4);
+  assert.ok(Math.abs(res.extrema.maxM - (P * L) / 4) < 1e-3);
+
+  const expectedDeflMM = ((P * Math.pow(L, 3)) / (48 * EI)) * 1000;
+  assert.ok(Math.abs(res.extrema.maxDeflectionMM - expectedDeflMM) < 1e-3);
+});
+
+test('Simply supported beam with UDL matches qL/2, qL^2/8, and 5qL^4/(384EI)', () => {
+  const L = 8;
+  const q = 12; // kN/m
+  const E = 200;
+  const I = 15000; // EI = 30000 kNm^2
+  const EI = 30000;
+
+  const model: StructuralModel = {
+    id: 'test_ss_udl',
+    title: 'Test SS UDL',
+    course: 'Statika',
+    structureType: 'beam',
+    materialName: 'Steel',
+    units: { force: 'kN', length: 'm' },
+    problemText: 'Test',
+    meshRefinement: 12,
+    assumptions: [],
+    nodes: [
+      { id: 'A', label: 'A', x: 0, y: 0, support: 'pin' },
+      { id: 'B', label: 'B', x: L, y: 0, support: 'roller' },
+    ],
+    members: [
+      { id: 'm1', label: 'AB', startNodeId: 'A', endNodeId: 'B', E, A: 60, I, h: 300, memberType: 'beam' },
+    ],
+    loads: [
+      { id: 'l1', type: 'distributed', memberId: 'm1', startRatio: 0, endRatio: 1, startMag: q, endMag: q },
+    ],
+  };
+
+  const res = solveStructure(model);
+  assert.equal(res.valid, true);
+  assert.equal(res.equilibriumCheck.balanced, true);
+  assert.ok(Math.abs(res.reactions[0].Ry - (q * L) / 2) < 1e-3);
+  assert.ok(Math.abs(res.extrema.maxM - (q * L * L) / 8) < 1e-2);
+
+  const expectedDeflMM = ((5 * q * Math.pow(L, 4)) / (384 * EI)) * 1000;
+  assert.ok(Math.abs(res.extrema.maxDeflectionMM - expectedDeflMM) < 0.05);
+});
+
+test('Cantilever beam with tip load matches exact Ry=P, M=-PL, and PL^3/(3EI)', () => {
+  const L = 4;
+  const P = 20;
+  const E = 200;
+  const I = 10000; // EI = 20000
+  const EI = 20000;
+
+  const model: StructuralModel = {
+    id: 'test_cantilever',
+    title: 'Cantilever',
+    course: 'Mekanika',
+    structureType: 'cantilever',
+    materialName: 'Steel',
+    units: { force: 'kN', length: 'm' },
+    problemText: 'Test',
+    meshRefinement: 8,
+    assumptions: [],
+    nodes: [
+      { id: 'A', label: 'A', x: 0, y: 0, support: 'fixed' },
+      { id: 'B', label: 'B', x: L, y: 0, support: 'none' },
+    ],
+    members: [
+      { id: 'm1', label: 'AB', startNodeId: 'A', endNodeId: 'B', E, A: 50, I, h: 300, memberType: 'beam' },
+    ],
+    loads: [
+      { id: 'l1', type: 'point', memberId: 'm1', positionRatio: 1, magnitude: P, angleDeg: 90 },
+    ],
+  };
+
+  const res = solveStructure(model);
+  assert.equal(res.valid, true);
+  assert.equal(res.equilibriumCheck.balanced, true);
+  const rA = res.reactions[0];
+  assert.ok(Math.abs(rA.Ry - P) < 1e-3);
+  assert.ok(Math.abs(rA.Mz - P * L) < 1e-3); // CCW support reaction moment = +PL
+  assert.ok(Math.abs(res.extrema.minM - (-P * L)) < 1e-2);
+
+  const expectedDeflMM = ((P * Math.pow(L, 3)) / (3 * EI)) * 1000;
+  assert.ok(Math.abs(res.extrema.maxDeflectionMM - expectedDeflMM) < 1e-2);
+});
+
+test('2-span continuous beam under uniform load matches indeterminate exact solution', () => {
+  const L = 5;
+  const q = 10;
+  const model: StructuralModel = {
+    id: 'test_cont',
+    title: 'Continuous',
+    course: 'AS2',
+    structureType: 'continuous_beam',
+    materialName: 'Steel',
+    units: { force: 'kN', length: 'm' },
+    problemText: 'Test',
+    meshRefinement: 10,
+    assumptions: [],
+    nodes: [
+      { id: 'A', label: 'A', x: 0, y: 0, support: 'pin' },
+      { id: 'B', label: 'B', x: L, y: 0, support: 'roller' },
+      { id: 'C', label: 'C', x: 2 * L, y: 0, support: 'roller' },
+    ],
+    members: [
+      { id: 'm1', label: 'AB', startNodeId: 'A', endNodeId: 'B', E: 200, A: 50, I: 10000, h: 300, memberType: 'beam' },
+      { id: 'm2', label: 'BC', startNodeId: 'B', endNodeId: 'C', E: 200, A: 50, I: 10000, h: 300, memberType: 'beam' },
+    ],
+    loads: [
+      { id: 'l1', type: 'distributed', memberId: 'm1', startRatio: 0, endRatio: 1, startMag: q, endMag: q },
+      { id: 'l2', type: 'distributed', memberId: 'm2', startRatio: 0, endRatio: 1, startMag: q, endMag: q },
+    ],
+  };
+
+  const res = solveStructure(model);
+  assert.equal(res.valid, true);
+  assert.equal(res.determinacy.classification, 'Statis Tak Tentu');
+  assert.equal(res.equilibriumCheck.balanced, true);
+
+  // Classic 2-span equal UDL: R_A = R_C = 3/8 qL, R_B = 10/8 qL = 1.25 qL, M_B = -qL^2 / 8
+  const rA = res.reactions.find((r) => r.nodeId === 'A')!;
+  const rB = res.reactions.find((r) => r.nodeId === 'B')!;
+  assert.ok(Math.abs(rA.Ry - (3 / 8) * q * L) < 0.05);
+  assert.ok(Math.abs(rB.Ry - (5 / 4) * q * L) < 0.05);
+  assert.ok(Math.abs(res.extrema.minM - (-(q * L * L) / 8)) < 0.05);
+});
+
+test('All sample presets solve cleanly and satisfy equilibrium', () => {
+  for (const preset of SAMPLE_MODELS) {
+    const res = solveStructure(preset);
+    assert.equal(res.valid, true, `Preset ${preset.id} failed: ${res.error}`);
+    assert.equal(res.equilibriumCheck.balanced, true, `Preset ${preset.id} failed equilibrium`);
+    assert.ok(res.steps.length === 17);
+  }
+});
+
+test('Interactive section cut computes exact midspan values', () => {
+  const preset = SAMPLE_MODELS[0];
+  const res = solveStructure(preset);
+  const cut = computeSectionCut(preset, res, 'm1', 3);
+  assert.ok(cut !== null);
+  assert.ok(cut.equations.sumMLatex.includes('M(3.00'));
+});
+
+test('Unstable mechanism is properly detected and still generates full diagnostic diagrams, FEM mesh & steps', () => {
+  const unstable: StructuralModel = {
+    ...SAMPLE_MODELS[0],
+    nodes: [
+      { id: 'nA', label: 'A', x: 0, y: 0, support: 'roller' },
+      { id: 'nB', label: 'B', x: 6, y: 0, support: 'roller' },
+    ],
+    loads: [
+      { id: 'nl_fx', type: 'nodal', nodeId: 'nB', fx: 10, fy: -20, mz: 0, label: 'Fx=10 kN' },
+    ],
+  };
+  const res = solveStructure(unstable);
+  assert.equal(res.valid, false);
+  assert.ok(res.error && res.error.length > 10);
+  assert.ok(res.instability?.isSingular);
+  assert.ok(res.instability!.unrestrainedAxes.includes('Fx'));
+  assert.ok(res.instability!.reasons.length >= 1);
+  assert.ok(res.instability!.fixSuggestions.length >= 1);
+  assert.ok(res.memberDiagrams.length > 0);
+  assert.ok(res.femNodes.length > 0);
+  assert.ok(res.femElements.length > 0);
+  assert.equal(res.steps.length, 17);
+});
+
+test('ITB FTSL 2024 compound truss solves when properly supported and diagnoses cleanly when all rollers', () => {
+  const buildItbTruss = (pinBottomRight: boolean): StructuralModel => {
+    const nodes: StructuralModel['nodes'] = [
+      // Left tapered tower (Y,Z at y=0 up to D,H_top at y=10)
+      { id: 'nY', label: 'Y', x: 0, y: 0, support: 'roller' },
+      { id: 'nZ', label: 'Z', x: 4, y: 0, support: 'roller' },
+      { id: 'nW', label: 'W', x: 0, y: 2, support: 'none' },
+      { id: 'nX', label: 'X', x: 4, y: 2, support: 'none' },
+      { id: 'nA', label: 'A', x: 0, y: 4, support: 'none' },
+      { id: 'nE', label: 'E', x: 4, y: 4, support: 'none' },
+      { id: 'nB', label: 'B', x: 2 / 3, y: 6, support: 'none' },
+      { id: 'nF', label: 'F', x: 4, y: 6, support: 'none' },
+      { id: 'nG', label: 'G', x: 4 / 3, y: 8, support: 'none' },
+      { id: 'nC', label: 'C', x: 4, y: 8, support: 'none' },
+      { id: 'nD', label: 'D', x: 2, y: 10, support: 'none' },
+      { id: 'nH_top', label: 'H_atas', x: 4, y: 10, support: 'none' },
+      // Right tower (H_bot at x=8,y=0 up to O,V at y=14)
+      { id: 'nH_bot', label: 'H_bawah', x: 8, y: 0, support: pinBottomRight ? 'pin' : 'roller' },
+      { id: 'nI', label: 'I', x: 7, y: 2, support: 'none' },
+      { id: 'nP', label: 'P', x: 9, y: 2, support: 'none' },
+      { id: 'nJ', label: 'J', x: 7, y: 4, support: 'none' },
+      { id: 'nQ', label: 'Q', x: 9, y: 4, support: 'none' },
+      { id: 'nK', label: 'K', x: 7, y: 6, support: 'none' },
+      { id: 'nR', label: 'R', x: 9, y: 6, support: 'none' },
+      { id: 'nL', label: 'L', x: 7, y: 8, support: 'none' },
+      { id: 'nS', label: 'S', x: 9, y: 8, support: 'none' },
+      { id: 'nM', label: 'M', x: 7, y: 10, support: 'none' },
+      { id: 'nT', label: 'T', x: 9, y: 10, support: 'none' },
+      { id: 'nN', label: 'N', x: 7, y: 12, support: 'none' },
+      { id: 'nU', label: 'U', x: 9, y: 12, support: 'none' },
+      { id: 'nO', label: 'O', x: 7, y: 14, support: 'none' },
+      { id: 'nV', label: 'V', x: 9, y: 14, support: 'none' },
+    ];
+
+    const pairs: Array<[string, string, string]> = [
+      // Left tower
+      ['nY', 'nZ', 'YZ'], ['nY', 'nW', 'YW'], ['nZ', 'nX', 'ZX'], ['nW', 'nX', 'WX'], ['nW', 'nZ', 'WZ'],
+      ['nW', 'nA', 'WA'], ['nX', 'nE', 'XE'], ['nA', 'nE', 'AE'], ['nA', 'nX', 'AX'],
+      ['nA', 'nB', 'AB'], ['nE', 'nF', 'EF'], ['nB', 'nF', 'BF'], ['nE', 'nB', 'EB'],
+      ['nB', 'nG', 'BG'], ['nF', 'nC', 'FC'], ['nG', 'nC', 'GC'], ['nG', 'nF', 'GF'],
+      ['nG', 'nD', 'GD'], ['nC', 'nH_top', 'CH'], ['nD', 'nH_top', 'DH'], ['nD', 'nC', 'DC'],
+      // 3 Horizontal ties
+      ['nX', 'nI', 'XI'], ['nF', 'nK', 'FK'], ['nH_top', 'nM', 'HM'],
+      // Right tower
+      ['nH_bot', 'nI', 'HI'], ['nH_bot', 'nP', 'HP'], ['nI', 'nP', 'IP'],
+      ['nI', 'nJ', 'IJ'], ['nP', 'nQ', 'PQ'], ['nJ', 'nQ', 'JQ'], ['nI', 'nQ', 'IQ'],
+      ['nJ', 'nK', 'JK'], ['nQ', 'nR', 'QR'], ['nK', 'nR', 'KR'], ['nJ', 'nR', 'JR'],
+      ['nK', 'nL', 'KL'], ['nR', 'nS', 'RS'], ['nL', 'nS', 'LS'], ['nK', 'nS', 'KS'],
+      ['nL', 'nM', 'LM'], ['nS', 'nT', 'ST'], ['nM', 'nT', 'MT'], ['nL', 'nT', 'LT'],
+      ['nM', 'nN', 'MN'], ['nT', 'nU', 'TU'], ['nN', 'nU', 'NU'], ['nM', 'nU', 'MU'],
+      ['nN', 'nO', 'NO'], ['nU', 'nV', 'UV'], ['nO', 'nV', 'OV'], ['nN', 'nV', 'NV'],
+    ];
+
+    const members: StructuralModel['members'] = pairs.map(([s, e, lbl], i) => ({
+      id: `m_${i + 1}`,
+      label: lbl,
+      startNodeId: s,
+      endNodeId: e,
+      E: 200,
+      A: 53.8,
+      I: 8356,
+      h: 300,
+      memberType: 'truss',
+    }));
+
+    const loads: StructuralModel['loads'] = [
+      ...['nP', 'nQ', 'nR', 'nS', 'nT', 'nU', 'nV'].map((nid, idx) => ({
+        id: `fx_${idx}`,
+        type: 'nodal' as const,
+        nodeId: nid,
+        fx: 10,
+        fy: nid === 'nV' ? -30 : 0,
+        mz: 0,
+        label: nid === 'nV' ? '10 kN ->, 30 kN ↓' : '10 kN ->',
+      })),
+      { id: 'fy_O', type: 'nodal', nodeId: 'nO', fx: 0, fy: -30, mz: 0, label: '30 kN ↓' },
+    ];
+
+    return {
+      id: 'test_itb_2024',
+      title: 'Rangka Batang Majemuk ITB FTSL 2024',
+      course: 'Analisis Struktur',
+      structureType: 'truss',
+      materialName: 'Baja BJ-37',
+      units: { force: 'kN', length: 'm' },
+      problemText: 'Soal #3 FTSL ITB 2024',
+      meshRefinement: 4,
+      assumptions: [],
+      nodes,
+      members,
+      loads,
+    };
+  };
+
+  // Case A: Pin support at H_bot -> fully valid & balanced
+  const resValid = solveStructure(buildItbTruss(true));
+  assert.equal(resValid.valid, true, resValid.error);
+  assert.equal(resValid.equilibriumCheck.balanced, true);
+  const rH = resValid.reactions.find((r) => r.nodeId === 'nH_bot')!;
+  assert.ok(Math.abs(rH.Rx + 70) < 0.05); // Sum Fx = 0 => Hx = -70 kN
+
+  // Case B: All 3 supports misread as rollers -> singular, yet diagrams + FEM + 17 diagnostic steps remain populated!
+  const resSingular = solveStructure(buildItbTruss(false));
+  assert.equal(resSingular.valid, false);
+  assert.ok(resSingular.instability?.isSingular);
+  assert.ok(resSingular.instability!.unrestrainedAxes.includes('Fx'));
+  assert.equal(resSingular.memberDiagrams.length, 51);
+  assert.ok(resSingular.femNodes.length > 0);
+  assert.ok(resSingular.femElements.length > 0);
+  assert.equal(resSingular.steps.length, 17);
+});
+
+test('Manual calculation segments derive explicit equations and Q=0 critical moment', () => {
+  const preset = SAMPLE_MODELS[0];
+  const res = solveStructure(preset);
+  const segments = buildManualSegments(preset, res);
+  assert.ok(segments.length >= 2);
+  assert.ok(segments.some((sg) => sg.xZeroShear !== undefined && sg.mZeroShear !== undefined));
+
+  const step8 = res.steps.find((s) => s.number === 8)!;
+  assert.ok(step8.latexEquations.some((eq) => eq.includes('\\sum M_')));
+
+  const conclusion = buildManualConclusion(preset, res);
+  assert.ok(conclusion.bulletPoints.length >= 5);
+});
+
+test('Excel workbook generates linked cross-sheet formulas and A4 margins (3cm left, 2cm other)', async () => {
+  const preset = SAMPLE_MODELS[0];
+  const res = solveStructure(preset);
+  const identity: StudentIdentity = {
+    studentName: 'Suryadi',
+    nim: '2105110042',
+    assignmentTitle: 'Tugas Analisis Struktur',
+    course: 'Mekanika Teknik I',
+    lecturer: 'Dosen Pengampu',
+    department: 'Teknik Sipil',
+    faculty: 'Fakultas Teknik',
+    university: 'Universitas Teknik',
+    academicYear: '2026/2027',
+    submissionDate: '2026-12-10',
+  };
+
+  const wb = await generateExcelWorkbook(identity, preset, res, []);
+  assert.equal(wb.worksheets.length, 5);
+
+  const cmToInch = 1 / 2.54;
+  for (const ws of wb.worksheets) {
+    assert.equal(ws.pageSetup.paperSize, 9); // A4
+    assert.ok(Math.abs((ws.pageSetup.margins?.left ?? 0) - 3 * cmToInch) < 1e-4);
+    assert.ok(Math.abs((ws.pageSetup.margins?.right ?? 0) - 2 * cmToInch) < 1e-4);
+    assert.ok(Math.abs((ws.pageSetup.margins?.top ?? 0) - 2 * cmToInch) < 1e-4);
+    assert.ok(Math.abs((ws.pageSetup.margins?.bottom ?? 0) - 2 * cmToInch) < 1e-4);
+  }
+
+  const wsManual = wb.getWorksheet('Perhitungan Manual')!;
+  const formulasFound: string[] = [];
+  wsManual.eachRow((row) => {
+    row.eachCell((cell) => {
+      const val = cell.value as { formula?: string } | null;
+      if (val && typeof val === 'object' && typeof val.formula === 'string') {
+        formulasFound.push(val.formula);
+      }
+    });
+  });
+  assert.ok(formulasFound.some((f) => f.includes("'Data & Geometri'!")));
+  assert.ok(formulasFound.some((f) => f.includes("'Tabel Plot N Q M'!")));
+
+  const buf = await wb.xlsx.writeBuffer();
+  assert.ok(buf.byteLength > 5000);
+});

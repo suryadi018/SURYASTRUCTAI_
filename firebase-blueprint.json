@@ -1,0 +1,183 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and saved student report identity",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "nim": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "course": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "lecturer": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "faculty": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "university": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "academicYear": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "StructuralProject": {
+      "title": "StructuralProject",
+      "description": "Saved structural problem, digital model, solver summary, and history entry",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "course": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "structureType": {
+          "type": "string",
+          "enum": ["beam", "cantilever", "overhang", "continuous_beam", "frame", "truss"]
+        },
+        "problemText": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "model": {
+          "type": "object",
+          "description": "Structured digital model map (nodes, members, loads, material, units)"
+        },
+        "summary": {
+          "type": "object",
+          "description": "Computed extrema, reactions, equilibrium status, and determinacy"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "solved", "reported"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "structureType", "model", "status", "createdAt", "updatedAt"]
+    },
+    "GeneratedReport": {
+      "title": "GeneratedReport",
+      "description": "Metadata record of an exported Word/PDF engineering assignment report",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assignmentTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "nim": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "course": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "university": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "format": {
+          "type": "string",
+          "enum": ["docx", "pdf"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "projectId", "assignmentTitle", "studentName", "format", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile and saved student identity defaults"
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/StructuralProject" },
+      "description": "Saved structural analysis projects owned by a user"
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/GeneratedReport" },
+      "description": "Generated academic report history linked to user projects"
+    }
+  }
+}
