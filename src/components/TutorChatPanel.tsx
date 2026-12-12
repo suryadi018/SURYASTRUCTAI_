@@ -62,10 +62,13 @@ export function TutorChatPanel({ model, result }: TutorChatPanelProps) {
       try {
         data = JSON.parse(raw);
       } catch {
+        const trimmed = raw.trim();
         throw new Error(
           res.status === 404
             ? 'Layanan AI Tutor (/api/ai/tutor-analogy) tidak ditemukan (404).'
-            : `Respons server tidak valid (${res.status}).`
+            : trimmed.includes('FUNCTION_INVOCATION_FAILED') || trimmed.includes('FUNCTION_INVOCATION_TIMEOUT')
+              ? `Fungsi server AI Tutor gagal dijalankan di hosting (${res.status}). Periksa GEMINI_API_KEY di Environment Variables.`
+              : `Respons server tidak valid (${res.status}).`
         );
       }
       if (!res.ok) throw new Error(data.error || 'Gagal membuat analogi AI.');
@@ -103,10 +106,13 @@ export function TutorChatPanel({ model, result }: TutorChatPanelProps) {
       try {
         data = JSON.parse(raw);
       } catch {
+        const trimmed = raw.trim();
         throw new Error(
           res.status === 404
             ? 'Layanan AI Chat (/api/ai/chat) tidak ditemukan (404).'
-            : `Respons server tidak valid (${res.status}).`
+            : trimmed.includes('FUNCTION_INVOCATION_FAILED') || trimmed.includes('FUNCTION_INVOCATION_TIMEOUT')
+              ? `Fungsi server AI Chat gagal dijalankan di hosting (${res.status}). Periksa GEMINI_API_KEY di Environment Variables.`
+              : `Respons server tidak valid (${res.status}).`
         );
       }
       if (!res.ok) throw new Error(data.error || 'Chat gagal.');

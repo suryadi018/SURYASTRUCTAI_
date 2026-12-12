@@ -234,6 +234,11 @@ export function PhotoSolverPanel({
             error:
               'Layanan AI OCR (/api/ai/recognize) tidak ditemukan (404). Pastikan server API aktif dan deployment terbaru sudah menyertakan endpoint /api serta GEMINI_API_KEY.',
           };
+        } else if (trimmed.includes('FUNCTION_INVOCATION_TIMEOUT') || res.status === 504) {
+          data = {
+            error:
+              'Waktu eksekusi fungsi server AI habis (504 Timeout). Coba unggah ulang foto beresolusi sedikit lebih kecil atau pastikan Fluid Compute / timeout fungsi Vercel aktif.',
+          };
         } else if (trimmed.includes('FUNCTION_INVOCATION_FAILED')) {
           data = {
             error:

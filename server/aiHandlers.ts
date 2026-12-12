@@ -112,45 +112,67 @@ async function callGeminiRest(params: GeminiGenerateParams): Promise<{ text: str
       ? [{ role: 'user', parts: [{ text: params.contents }] }]
       : [{ role: 'user', parts: params.contents.parts }];
 
-  const generationConfig: Record<string, unknown> = {};
-  if (params.config?.responseMimeType) {
-    generationConfig.responseMimeType = params.config.responseMimeType;
-  }
-  if (params.config?.responseSchema) {
-    generationConfig.responseSchema = params.config.responseSchema;
-  }
-  if (params.config?.thinkingConfig) {
-    generationConfig.thinkingConfig = params.config.thinkingConfig;
-  }
+  const sendRestRequest = async (includeThinkingConfig: boolean): Promise<string> => {
+    const generationConfig: Record<string, unknown> = {};
+    if (params.config?.responseMimeType) {
+      generationConfig.responseMimeType = params.config.responseMimeType;
+    }
+    if (params.config?.responseSchema) {
+      generationConfig.responseSchema = params.config.responseSchema;
+    }
+    if (includeThinkingConfig && params.config?.thinkingConfig) {
+      const isGemini25 = /^gemini-2\.5/i.test(params.model);
+      if (!isGemini25) {
+        generationConfig.thinkingConfig = params.config.thinkingConfig;
+      }
+    }
 
-  const body: Record<string, unknown> = {
-    contents: normalizedContents,
+    const body: Record<string, unknown> = {
+      contents: normalizedContents,
+    };
+    if (params.config?.systemInstruction) {
+      body.systemInstruction = { parts: [{ text: params.config.systemInstruction }] };
+    }
+    if (Object.keys(generationConfig).length > 0) {
+      body.generationConfig = generationConfig;
+    }
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      params.model
+    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'aistudio-build',
+      },
+      body: JSON.stringify(body),
+      signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(45_000)
+        : undefined,
+    });
+
+    const rawText = await response.text();
+    if (!response.ok) {
+      const err = new Error(rawText || `Gemini HTTP ${response.status}`) as Error & { status?: number };
+      err.status = response.status;
+      throw err;
+    }
+    return rawText;
   };
-  if (params.config?.systemInstruction) {
-    body.systemInstruction = { parts: [{ text: params.config.systemInstruction }] };
-  }
-  if (Object.keys(generationConfig).length > 0) {
-    body.generationConfig = generationConfig;
-  }
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    params.model
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'User-Agent': 'aistudio-build',
-    },
-    body: JSON.stringify(body),
-  });
-
-  const rawText = await response.text();
-  if (!response.ok) {
-    const err = new Error(rawText || `Gemini HTTP ${response.status}`) as Error & { status?: number };
-    err.status = response.status;
-    throw err;
+  let rawText: string;
+  try {
+    rawText = await sendRestRequest(true);
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    const msg = err instanceof Error ? err.message.toLowerCase() : '';
+    if (status === 400 && (msg.includes('thinking') || msg.includes('thinkinglevel'))) {
+      rawText = await sendRestRequest(false);
+    } else {
+      throw err;
+    }
   }
 
   const parsed = JSON.parse(rawText) as {
@@ -180,7 +202,9 @@ function generateWithActiveTransport(params: GeminiGenerateParams): Promise<{ te
 
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
 const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const TERTIARY_MODEL = 'gemini-2.5-flash';
 let primaryCooldownUntil = 0;
+let fallbackCooldownUntil = 0;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -258,7 +282,8 @@ export function parseGeminiError(err: unknown): { code: number; message: string;
     lower.includes('etimedout') ||
     lower.includes('econnreset') ||
     lower.includes('fetch failed') ||
-    lower.includes('timeout')
+    lower.includes('timeout') ||
+    lower.includes('aborted')
   ) {
     return {
       code: 504,
@@ -278,33 +303,45 @@ async function runWithModelFallbackAndRetry<T>(
   operation: (modelName: string) => Promise<T>,
   preferredModel?: string
 ): Promise<{ result: T; modelUsed: string }> {
-  const primaryActive = Date.now() >= primaryCooldownUntil && preferredModel !== FALLBACK_MODEL;
-  const plan: Array<{ model: string; waitBeforeMs: number }> = primaryActive
-    ? [
-        { model: PRIMARY_MODEL, waitBeforeMs: 0 },
-        { model: PRIMARY_MODEL, waitBeforeMs: 600 },
-        { model: FALLBACK_MODEL, waitBeforeMs: 400 },
-        { model: FALLBACK_MODEL, waitBeforeMs: 1500 },
-        { model: FALLBACK_MODEL, waitBeforeMs: 3000 },
-      ]
-    : [
-        { model: FALLBACK_MODEL, waitBeforeMs: 0 },
-        { model: FALLBACK_MODEL, waitBeforeMs: 1000 },
-        { model: FALLBACK_MODEL, waitBeforeMs: 2500 },
-      ];
+  const now = Date.now();
+  const primaryActive = now >= primaryCooldownUntil && preferredModel !== FALLBACK_MODEL && preferredModel !== TERTIARY_MODEL;
+  const fallbackActive = now >= fallbackCooldownUntil && preferredModel !== TERTIARY_MODEL;
 
+  const plan: Array<{ model: string; waitBeforeMs: number }> = [];
+  if (primaryActive) {
+    plan.push({ model: PRIMARY_MODEL, waitBeforeMs: 0 });
+    plan.push({ model: PRIMARY_MODEL, waitBeforeMs: 500 });
+  }
+  if (fallbackActive) {
+    plan.push({ model: FALLBACK_MODEL, waitBeforeMs: primaryActive ? 200 : 0 });
+  }
+  plan.push({ model: TERTIARY_MODEL, waitBeforeMs: plan.length > 0 ? 200 : 0 });
+  plan.push({ model: TERTIARY_MODEL, waitBeforeMs: 1200 });
+
+  const exhaustedModels = new Set<string>();
   let lastErr: unknown;
+  let lastWasImmediateSkip = false;
+
   for (const step of plan) {
-    if (step.waitBeforeMs > 0) {
+    if (exhaustedModels.has(step.model)) {
+      continue;
+    }
+    if (step.waitBeforeMs > 0 && !lastWasImmediateSkip) {
       await sleep(step.waitBeforeMs);
     }
+    lastWasImmediateSkip = false;
     try {
       const result = await operation(step.model);
       return { result, modelUsed: step.model };
     } catch (err) {
       lastErr = err;
       const parsed = parseGeminiError(err);
-      if (step.model === PRIMARY_MODEL && parsed.retryable) {
+      if (parsed.code === 404 || parsed.code === 429) {
+        exhaustedModels.add(step.model);
+        lastWasImmediateSkip = true;
+        if (step.model === PRIMARY_MODEL) primaryCooldownUntil = Date.now() + 60_000;
+        if (step.model === FALLBACK_MODEL) fallbackCooldownUntil = Date.now() + 60_000;
+      } else if (step.model === PRIMARY_MODEL && parsed.retryable) {
         primaryCooldownUntil = Date.now() + 30_000;
       }
       if (!parsed.retryable) {
