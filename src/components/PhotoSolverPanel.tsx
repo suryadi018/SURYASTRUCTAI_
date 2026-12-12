@@ -234,6 +234,11 @@ export function PhotoSolverPanel({
             error:
               'Layanan AI OCR (/api/ai/recognize) tidak ditemukan (404). Pastikan server API aktif dan deployment terbaru sudah menyertakan endpoint /api serta GEMINI_API_KEY.',
           };
+        } else if (trimmed.includes('FUNCTION_INVOCATION_FAILED')) {
+          data = {
+            error:
+              'Fungsi server AI (/api/ai/recognize) mengalami kegagalan eksekusi di hosting. Pastikan deployment terbaru sudah ter-build ulang dan GEMINI_API_KEY valid pada Environment Variables.',
+          };
         } else if (res.status === 413) {
           data = {
             error:

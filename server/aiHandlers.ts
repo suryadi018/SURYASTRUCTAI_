@@ -1,4 +1,3 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { solveStructure } from '../src/engine/solver.ts';
 import { renderWireframePngBase64 } from '../src/utils/wireframePng.ts';
 import type {
@@ -9,6 +8,37 @@ import type {
   StructureType,
   SupportType,
 } from '../src/engine/types.ts';
+
+const SchemaType = {
+  OBJECT: 'OBJECT',
+  STRING: 'STRING',
+  NUMBER: 'NUMBER',
+  BOOLEAN: 'BOOLEAN',
+  ARRAY: 'ARRAY',
+} as const;
+
+export type GeminiPart =
+  | { text: string }
+  | { inlineData: { mimeType: string; data: string } };
+
+export interface GeminiGenerateParams {
+  model: string;
+  contents: string | { parts: GeminiPart[] };
+  config?: {
+    systemInstruction?: string;
+    thinkingConfig?: { thinkingLevel?: string };
+    responseMimeType?: string;
+    responseSchema?: unknown;
+  };
+}
+
+export type GeminiGenerateFn = (params: GeminiGenerateParams) => Promise<{ text?: string }>;
+
+let customGenerateFn: GeminiGenerateFn | null = null;
+
+export function setGeminiTransport(fn: GeminiGenerateFn | null): void {
+  customGenerateFn = fn;
+}
 
 export interface ApiRequest {
   method?: string;
@@ -72,19 +102,80 @@ export async function readJsonBody<T = Record<string, unknown>>(req: ApiRequest)
   return JSON.parse(raw) as T;
 }
 
-function getGeminiClient(): GoogleGenAI {
+async function callGeminiRest(params: GeminiGenerateParams): Promise<{ text: string }> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured in the server environment.');
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
+  const normalizedContents =
+    typeof params.contents === 'string'
+      ? [{ role: 'user', parts: [{ text: params.contents }] }]
+      : [{ role: 'user', parts: params.contents.parts }];
+
+  const generationConfig: Record<string, unknown> = {};
+  if (params.config?.responseMimeType) {
+    generationConfig.responseMimeType = params.config.responseMimeType;
+  }
+  if (params.config?.responseSchema) {
+    generationConfig.responseSchema = params.config.responseSchema;
+  }
+  if (params.config?.thinkingConfig) {
+    generationConfig.thinkingConfig = params.config.thinkingConfig;
+  }
+
+  const body: Record<string, unknown> = {
+    contents: normalizedContents,
+  };
+  if (params.config?.systemInstruction) {
+    body.systemInstruction = { parts: [{ text: params.config.systemInstruction }] };
+  }
+  if (Object.keys(generationConfig).length > 0) {
+    body.generationConfig = generationConfig;
+  }
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    params.model
+  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': 'aistudio-build',
     },
+    body: JSON.stringify(body),
   });
+
+  const rawText = await response.text();
+  if (!response.ok) {
+    const err = new Error(rawText || `Gemini HTTP ${response.status}`) as Error & { status?: number };
+    err.status = response.status;
+    throw err;
+  }
+
+  const parsed = JSON.parse(rawText) as {
+    candidates?: Array<{
+      content?: {
+        parts?: Array<{ text?: string; thought?: boolean }>;
+      };
+    }>;
+  };
+  const parts = parsed?.candidates?.[0]?.content?.parts || [];
+  const text = parts
+    .filter((p) => !p.thought && typeof p.text === 'string')
+    .map((p) => p.text)
+    .join('');
+  return { text };
+}
+
+function generateWithActiveTransport(params: GeminiGenerateParams): Promise<{ text?: string }> {
+  if (!process.env.GEMINI_API_KEY) {
+    return Promise.reject(new Error('GEMINI_API_KEY is not configured in the server environment.'));
+  }
+  if (customGenerateFn) {
+    return customGenerateFn(params);
+  }
+  return callGeminiRest(params);
 }
 
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
@@ -132,6 +223,13 @@ export function parseGeminiError(err: unknown): { code: number; message: string;
       retryable: true,
       message:
         'Server AI sedang mengalami lonjakan permintaan sementara (503). Sistem sudah mencoba ulang otomatis dengan model cadangan; tunggu beberapa detik lalu tekan "Coba Lagi".',
+    };
+  }
+  if (code === 404 || lower.includes('is not found for api version') || lower.includes('not supported for generatecontent')) {
+    return {
+      code: 404,
+      retryable: true,
+      message: innerMessage || 'Model AI tidak tersedia.',
     };
   }
   if (code === 429 || lower.includes('resource_exhausted') || lower.includes('quota')) {
@@ -247,8 +345,6 @@ export async function handleAiRecognize(req: ApiRequest, res: ApiResponse): Prom
       return;
     }
 
-    const ai = getGeminiClient();
-
     const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
     if (imageBase64 && mimeType) {
       const cleanedBase64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
@@ -315,103 +411,103 @@ CRITICAL RULES:
 10. Provide reasonable structural steel/concrete E (GPa), A (cm^2), I (cm^4), h (mm) if not specified, and state that assumption in Indonesian in "assumptions".`;
 
     const recognitionSchema = {
-      type: Type.OBJECT,
+      type: SchemaType.OBJECT,
       properties: {
-        isReadable: { type: Type.BOOLEAN },
-        clarificationNeeded: { type: Type.STRING },
-        title: { type: Type.STRING },
-        structureType: { type: Type.STRING },
-        materialName: { type: Type.STRING },
-        extractedProblemText: { type: Type.STRING },
-        assumptions: { type: Type.ARRAY, items: { type: Type.STRING } },
+        isReadable: { type: SchemaType.BOOLEAN },
+        clarificationNeeded: { type: SchemaType.STRING },
+        title: { type: SchemaType.STRING },
+        structureType: { type: SchemaType.STRING },
+        materialName: { type: SchemaType.STRING },
+        extractedProblemText: { type: SchemaType.STRING },
+        assumptions: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
         nodes: {
-          type: Type.ARRAY,
+          type: SchemaType.ARRAY,
           items: {
-            type: Type.OBJECT,
+            type: SchemaType.OBJECT,
             properties: {
-              id: { type: Type.STRING },
-              label: { type: Type.STRING },
-              x: { type: Type.NUMBER },
-              y: { type: Type.NUMBER },
-              support: { type: Type.STRING },
+              id: { type: SchemaType.STRING },
+              label: { type: SchemaType.STRING },
+              x: { type: SchemaType.NUMBER },
+              y: { type: SchemaType.NUMBER },
+              support: { type: SchemaType.STRING },
             },
             required: ['id', 'label', 'x', 'y', 'support'],
           },
         },
         members: {
-          type: Type.ARRAY,
+          type: SchemaType.ARRAY,
           items: {
-            type: Type.OBJECT,
+            type: SchemaType.OBJECT,
             properties: {
-              id: { type: Type.STRING },
-              label: { type: Type.STRING },
-              startNodeId: { type: Type.STRING },
-              endNodeId: { type: Type.STRING },
-              E: { type: Type.NUMBER },
-              A: { type: Type.NUMBER },
-              I: { type: Type.NUMBER },
-              h: { type: Type.NUMBER },
-              memberType: { type: Type.STRING },
+              id: { type: SchemaType.STRING },
+              label: { type: SchemaType.STRING },
+              startNodeId: { type: SchemaType.STRING },
+              endNodeId: { type: SchemaType.STRING },
+              E: { type: SchemaType.NUMBER },
+              A: { type: SchemaType.NUMBER },
+              I: { type: SchemaType.NUMBER },
+              h: { type: SchemaType.NUMBER },
+              memberType: { type: SchemaType.STRING },
             },
             required: ['id', 'label', 'startNodeId', 'endNodeId', 'E', 'A', 'I', 'h', 'memberType'],
           },
         },
         pointLoads: {
-          type: Type.ARRAY,
+          type: SchemaType.ARRAY,
           items: {
-            type: Type.OBJECT,
+            type: SchemaType.OBJECT,
             properties: {
-              id: { type: Type.STRING },
-              memberId: { type: Type.STRING },
-              positionRatio: { type: Type.NUMBER },
-              magnitude: { type: Type.NUMBER },
-              angleDeg: { type: Type.NUMBER },
-              label: { type: Type.STRING },
+              id: { type: SchemaType.STRING },
+              memberId: { type: SchemaType.STRING },
+              positionRatio: { type: SchemaType.NUMBER },
+              magnitude: { type: SchemaType.NUMBER },
+              angleDeg: { type: SchemaType.NUMBER },
+              label: { type: SchemaType.STRING },
             },
             required: ['id', 'memberId', 'positionRatio', 'magnitude', 'angleDeg'],
           },
         },
         distributedLoads: {
-          type: Type.ARRAY,
+          type: SchemaType.ARRAY,
           items: {
-            type: Type.OBJECT,
+            type: SchemaType.OBJECT,
             properties: {
-              id: { type: Type.STRING },
-              memberId: { type: Type.STRING },
-              startRatio: { type: Type.NUMBER },
-              endRatio: { type: Type.NUMBER },
-              startMag: { type: Type.NUMBER },
-              endMag: { type: Type.NUMBER },
-              label: { type: Type.STRING },
+              id: { type: SchemaType.STRING },
+              memberId: { type: SchemaType.STRING },
+              startRatio: { type: SchemaType.NUMBER },
+              endRatio: { type: SchemaType.NUMBER },
+              startMag: { type: SchemaType.NUMBER },
+              endMag: { type: SchemaType.NUMBER },
+              label: { type: SchemaType.STRING },
             },
             required: ['id', 'memberId', 'startRatio', 'endRatio', 'startMag', 'endMag'],
           },
         },
         momentLoads: {
-          type: Type.ARRAY,
+          type: SchemaType.ARRAY,
           items: {
-            type: Type.OBJECT,
+            type: SchemaType.OBJECT,
             properties: {
-              id: { type: Type.STRING },
-              memberId: { type: Type.STRING },
-              positionRatio: { type: Type.NUMBER },
-              magnitude: { type: Type.NUMBER },
-              label: { type: Type.STRING },
+              id: { type: SchemaType.STRING },
+              memberId: { type: SchemaType.STRING },
+              positionRatio: { type: SchemaType.NUMBER },
+              magnitude: { type: SchemaType.NUMBER },
+              label: { type: SchemaType.STRING },
             },
             required: ['id', 'memberId', 'positionRatio', 'magnitude'],
           },
         },
         nodalLoads: {
-          type: Type.ARRAY,
+          type: SchemaType.ARRAY,
           items: {
-            type: Type.OBJECT,
+            type: SchemaType.OBJECT,
             properties: {
-              id: { type: Type.STRING },
-              nodeId: { type: Type.STRING },
-              fx: { type: Type.NUMBER },
-              fy: { type: Type.NUMBER },
-              mz: { type: Type.NUMBER },
-              label: { type: Type.STRING },
+              id: { type: SchemaType.STRING },
+              nodeId: { type: SchemaType.STRING },
+              fx: { type: SchemaType.NUMBER },
+              fy: { type: SchemaType.NUMBER },
+              mz: { type: SchemaType.NUMBER },
+              label: { type: SchemaType.STRING },
             },
             required: ['id', 'nodeId', 'fx', 'fy', 'mz'],
           },
@@ -1143,11 +1239,11 @@ CRITICAL RULES:
     });
 
     const { result: response1, modelUsed: modelUsed1 } = await runWithModelFallbackAndRetry((modelName) =>
-      ai.models.generateContent({
+      generateWithActiveTransport({
         model: modelName,
         contents: { parts },
         config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
+          thinkingConfig: { thinkingLevel: 'HIGH' },
           responseMimeType: 'application/json',
           responseSchema: recognitionSchema,
         },
@@ -1229,11 +1325,11 @@ ${instruction}`;
           : [parts[0], { text: repairPrompt }];
         const { result: responseNext, modelUsed: modelUsedNext } = await runWithModelFallbackAndRetry(
           (modelName) =>
-            ai.models.generateContent({
+            generateWithActiveTransport({
               model: modelName,
               contents: { parts: repairParts },
               config: {
-                thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
+                thinkingConfig: { thinkingLevel: 'HIGH' },
                 responseMimeType: 'application/json',
                 responseSchema: recognitionSchema,
               },
@@ -1317,7 +1413,6 @@ export async function handleAiChat(req: ApiRequest, res: ApiResponse): Promise<v
       return;
     }
 
-    const ai = getGeminiClient();
     const systemInstruction = `You are SURYASTRUCT AI Engineering Tutor — an expert Civil & Structural Engineering Professor.
 Answer the student's question in clear, educational Indonesian (or English if they ask in English) based STRICTLY on the verified computational solver results below.
 NEVER invent or contradict calculated numbers. Explain physical intuition, equilibrium equations, why N/Q/M behave the way they do, and relate math to real structural behavior.
@@ -1334,7 +1429,7 @@ ${solverContext}`;
       .join('\n');
 
     const { result: response } = await runWithModelFallbackAndRetry((modelName) =>
-      ai.models.generateContent({
+      generateWithActiveTransport({
         model: modelName,
         contents: `${historyText ? `Riwayat percakapan:\n${historyText}\n\n` : ''}Pertanyaan mahasiswa: ${message}`,
         config: {
@@ -1370,22 +1465,21 @@ export async function handleAiTutorAnalogy(req: ApiRequest, res: ApiResponse): P
       solverContext: string;
     }>(req);
 
-    const ai = getGeminiClient();
     const { result: response } = await runWithModelFallbackAndRetry((modelName) =>
-      ai.models.generateContent({
+      generateWithActiveTransport({
         model: modelName,
         contents: `Buat analogi visual dunia nyata dan penjelasan konseptual terstruktur untuk persoalan struktur berikut agar mahasiswa teknik sipil langsung memahami mekanisme gaya, reaksi, geser, momen lentur, dan deformasi:\n\nModel:\n${modelSummary}\n\nHasil Solver:\n${solverContext}`,
         config: {
           responseMimeType: 'application/json',
           responseSchema: {
-            type: Type.OBJECT,
+            type: SchemaType.OBJECT,
             properties: {
-              analogyTitle: { type: Type.STRING },
-              realWorldExample: { type: Type.STRING },
-              whyReactionsOccur: { type: Type.STRING },
-              whyShearChanges: { type: Type.STRING },
-              whyMomentPeaks: { type: Type.STRING },
-              loadShearMomentRelation: { type: Type.STRING },
+              analogyTitle: { type: SchemaType.STRING },
+              realWorldExample: { type: SchemaType.STRING },
+              whyReactionsOccur: { type: SchemaType.STRING },
+              whyShearChanges: { type: SchemaType.STRING },
+              whyMomentPeaks: { type: SchemaType.STRING },
+              loadShearMomentRelation: { type: SchemaType.STRING },
             },
             required: [
               'analogyTitle',

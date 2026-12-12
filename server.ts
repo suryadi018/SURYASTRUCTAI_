@@ -3,14 +3,50 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   handleAiChat,
   handleAiRecognize,
   handleAiTutorAnalogy,
   handleHealth,
+  setGeminiTransport,
 } from './server/aiHandlers.ts';
 
 dotenv.config();
+
+setGeminiTransport(async ({ model, contents, config }) => {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not configured in the server environment.');
+  }
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  const response = await ai.models.generateContent({
+    model,
+    contents,
+    config: config
+      ? {
+          systemInstruction: config.systemInstruction,
+          responseMimeType: config.responseMimeType,
+          responseSchema: config.responseSchema as Record<string, Type> | undefined,
+          thinkingConfig: config.thinkingConfig?.thinkingLevel
+            ? {
+                thinkingLevel:
+                  ThinkingLevel[config.thinkingConfig.thinkingLevel as keyof typeof ThinkingLevel] ||
+                  ThinkingLevel.HIGH,
+              }
+            : undefined,
+        }
+      : undefined,
+  });
+  return { text: response.text };
+});
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

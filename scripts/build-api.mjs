@@ -5,10 +5,10 @@ import path from 'node:path';
 const rootDir = process.cwd();
 
 const endpoints = [
-  { exportName: 'handleHealth', outFile: 'api/health.mjs' },
-  { exportName: 'handleAiRecognize', outFile: 'api/ai/recognize.mjs' },
-  { exportName: 'handleAiChat', outFile: 'api/ai/chat.mjs' },
-  { exportName: 'handleAiTutorAnalogy', outFile: 'api/ai/tutor-analogy.mjs' },
+  { exportName: 'handleHealth', outFile: 'api/health.js' },
+  { exportName: 'handleAiRecognize', outFile: 'api/ai/recognize.js' },
+  { exportName: 'handleAiChat', outFile: 'api/ai/chat.js' },
+  { exportName: 'handleAiTutorAnalogy', outFile: 'api/ai/tutor-analogy.js' },
 ];
 
 for (const ep of endpoints) {
@@ -20,7 +20,7 @@ for (const ep of endpoints) {
       contents: `
 import { ${ep.exportName}, sendJson } from './server/aiHandlers.ts';
 
-export default async function handler(req, res) {
+async function handler(req, res) {
   try {
     await ${ep.exportName}(req, res);
   } catch (err) {
@@ -34,18 +34,20 @@ export default async function handler(req, res) {
     }
   }
 }
+
+module.exports = handler;
 `,
       resolveDir: rootDir,
       loader: 'ts',
     },
     bundle: true,
     platform: 'node',
-    target: 'node20',
-    format: 'esm',
+    target: 'node18',
+    format: 'cjs',
     packages: 'external',
     minify: false,
     outfile: outPath,
   });
 }
 
-console.log(`Bundled ${endpoints.length} standalone ESM API endpoints into api/*.mjs`);
+console.log(`Bundled ${endpoints.length} zero-dep CommonJS API endpoints into api/*.js`);
