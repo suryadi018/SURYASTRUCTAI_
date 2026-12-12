@@ -1,4 +1,3 @@
-import dotenv from 'dotenv';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { solveStructure } from '../src/engine/solver.ts';
 import { renderWireframePngBase64 } from '../src/utils/wireframePng.ts';
@@ -11,8 +10,6 @@ import type {
   SupportType,
 } from '../src/engine/types.ts';
 
-dotenv.config();
-
 export interface ApiRequest {
   method?: string;
   body?: unknown;
@@ -21,7 +18,7 @@ export interface ApiRequest {
 
 export interface ApiResponse {
   statusCode?: number;
-  status?: (code: number) => ApiResponse;
+  status?: (code: number) => ApiResponse | void;
   json?: (body: unknown) => void;
   setHeader?: (name: string, value: string) => void;
   end?: (chunk?: string) => void;
@@ -30,10 +27,12 @@ export interface ApiResponse {
 export function sendJson(res: ApiResponse, statusCode: number, payload: unknown): void {
   if (typeof res.status === 'function' && typeof res.json === 'function') {
     const target = res.status(statusCode);
-    if (typeof target.json === 'function') {
+    if (target && typeof target.json === 'function') {
       target.json(payload);
       return;
     }
+    res.json(payload);
+    return;
   }
   res.statusCode = statusCode;
   res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
