@@ -5,22 +5,39 @@ import path from 'node:path';
 const rootDir = process.cwd();
 
 const endpoints = [
-  { exportName: 'handleHealth', outFile: 'api/health.js' },
-  { exportName: 'handleAiRecognize', outFile: 'api/ai/recognize.js' },
-  { exportName: 'handleAiChat', outFile: 'api/ai/chat.js' },
-  { exportName: 'handleAiTutorAnalogy', outFile: 'api/ai/tutor-analogy.js' },
+  { exportName: 'handleHealth', outFile: 'api/health.mjs' },
+  { exportName: 'handleAiRecognize', outFile: 'api/ai/recognize.mjs' },
+  { exportName: 'handleAiChat', outFile: 'api/ai/chat.mjs' },
+  { exportName: 'handleAiTutorAnalogy', outFile: 'api/ai/tutor-analogy.mjs' },
 ];
 
 for (const ep of endpoints) {
   const outPath = path.resolve(rootDir, ep.outFile);
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
 
-  await build({
+  const result = await build({
     stdin: {
-      contents: `
-import { ${ep.exportName}, sendJson } from './server/aiHandlers.ts';
+      contents: `import { ${ep.exportName}, sendJson } from './server/aiHandlers.ts';\nexport { ${ep.exportName} as _fn, sendJson as _sendJson };`,
+      resolveDir: rootDir,
+      loader: 'ts',
+    },
+    bundle: true,
+    treeShaking: true,
+    platform: 'node',
+    target: 'node18',
+    format: 'esm',
+    packages: 'external',
+    minify: false,
+    write: false,
+  });
 
-async function handler(req, res) {
+  const bundledCode = result.outputFiles[0].text.replace(
+    /export\s*\{[\s\S]*?\};?\s*$/,
+    ''
+  );
+
+  const finalCode = `${bundledCode}
+export default async function handler(req, res) {
   try {
     await ${ep.exportName}(req, res);
   } catch (err) {
@@ -34,20 +51,9 @@ async function handler(req, res) {
     }
   }
 }
+`;
 
-module.exports = handler;
-`,
-      resolveDir: rootDir,
-      loader: 'ts',
-    },
-    bundle: true,
-    platform: 'node',
-    target: 'node18',
-    format: 'cjs',
-    packages: 'external',
-    minify: false,
-    outfile: outPath,
-  });
+  fs.writeFileSync(outPath, finalCode, 'utf8');
 }
 
-console.log(`Bundled ${endpoints.length} zero-dep CommonJS API endpoints into api/*.js`);
+console.log(`Bundled ${endpoints.length} zero-dep pure ESM API endpoints into api/*.mjs`);
