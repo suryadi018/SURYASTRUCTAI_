@@ -14,11 +14,13 @@ import {
   getDocFromServer,
   getDocs,
   setDoc,
+  updateDoc,
   deleteDoc,
+  onSnapshot,
+  writeBatch,
   collection,
   query,
   where,
-  orderBy,
   limit,
   serverTimestamp,
   Timestamp,
@@ -26,10 +28,16 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import type { StructuralModel, AnalysisSummary, StudentIdentity } from '../engine/types';
 
+export const ADMIN_EMAIL = 'storyysuryaaaa12@gmail.com';
+export const DANA_NUMBER = '085242394989';
+export const LIFETIME_PRICE_IDR = 15000;
+export const TRIAL_DURATION_DAYS = 5;
+
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -96,6 +104,35 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
+export function isUserAdmin(user: User | null | undefined): boolean {
+  return Boolean(
+    user?.emailVerified && user.email && user.email.toLowerCase() === ADMIN_EMAIL
+  );
+}
+
+export function formatGoogleAuthError(error: unknown): string {
+  const code = (error as { code?: string })?.code || '';
+  const msg = error instanceof Error ? error.message : String(error || '');
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'domain-ini';
+
+  if (code === 'auth/unauthorized-domain') {
+    return `Domain "${host}" belum diizinkan di Firebase Authentication. Buka Firebase Console → Authentication → Settings → Authorized domains, lalu tambahkan "${host}".`;
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Jendela pop-up login Google diblokir oleh browser. Izinkan pop-up untuk situs ini lalu klik "Masuk dengan Google" lagi.';
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Jendela login Google ditutup sebelum proses selesai. Klik "Masuk dengan Google" lalu pilih akun Google Anda.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Login Google belum diaktifkan di Firebase Console (Authentication → Sign-in method → Google).';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Koneksi jaringan bermasalah saat menghubungi Google Sign-In. Periksa koneksi internet Anda lalu coba lagi.';
+  }
+  return `Gagal login Google${code ? ` (${code})` : ''}: ${msg}`;
+}
+
 export const signInWithGoogle = () => signInWithPopup(auth, googleProvider);
 export const signOutUser = () => signOut(auth);
 export { onAuthStateChanged, type User };
@@ -127,8 +164,57 @@ export interface SavedReportRecord {
   createdAt: string;
 }
 
+export interface UserSubscriptionRecord {
+  uid: string;
+  email: string;
+  plan: 'trial' | 'lifetime';
+  trialStartedAtMs?: number;
+  trialExpiresAtMs?: number;
+  trialDays?: number;
+  lifetimeActivatedAt?: string;
+  danaNumberPaid?: string;
+  activationCode?: string;
+  approvedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DanaPaymentRequestRecord {
+  id: string;
+  uid: string;
+  email: string;
+  displayName: string;
+  targetDanaNumber: string;
+  amount: number;
+  uniqueCode: number;
+  senderName: string;
+  senderPhone: string;
+  referenceNo?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  adminNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ActivationCodeRecord {
+  code: string;
+  used: boolean;
+  createdBy: string;
+  redeemedBy?: string;
+  redeemedEmail?: string;
+  note?: string;
+  createdAt: string;
+  redeemedAt?: string;
+}
+
 function sanitizeId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 120) || 'item_1';
+}
+
+export function toScopedProjectId(uid: string, rawProjectId: string): string {
+  const clean = sanitizeId(rawProjectId);
+  if (clean.startsWith(`${uid}_`)) return clean.slice(0, 120);
+  return sanitizeId(`${uid}_${clean}`);
 }
 
 function formatTs(val: unknown): string {
@@ -139,6 +225,74 @@ function formatTs(val: unknown): string {
   return new Date().toISOString();
 }
 
+function toMillis(val: unknown): number | undefined {
+  if (val instanceof Timestamp) return val.toMillis();
+  if (typeof val === 'string') {
+    const ms = Date.parse(val);
+    return Number.isFinite(ms) ? ms : undefined;
+  }
+  return undefined;
+}
+
+export function computeUniqueCode(uid: string): number {
+  let hash = 0;
+  for (let i = 0; i < uid.length; i += 1) {
+    hash = (hash * 31 + uid.charCodeAt(i)) % 899;
+  }
+  return 101 + hash; // 101..999 -> Rp 15.101 .. Rp 15.999
+}
+
+export async function syncUserProfileOnLogin(user: User): Promise<Partial<StudentIdentity> | null> {
+  const path = `users/${user.uid}`;
+  try {
+    const ref = doc(db, 'users', user.uid);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        uid: user.uid,
+        email: (user.email || 'user@example.com').slice(0, 256),
+        displayName: (user.displayName || 'Engineering Student').slice(0, 120),
+        studentName: '',
+        nim: '',
+        course: '',
+        lecturer: '',
+        department: '',
+        faculty: '',
+        university: '',
+        academicYear: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return null;
+    }
+
+    const d = snap.data();
+    await setDoc(
+      ref,
+      {
+        uid: user.uid,
+        email: (user.email || d.email || 'user@example.com').slice(0, 256),
+        displayName: (user.displayName || d.displayName || 'Engineering Student').slice(0, 120),
+        createdAt: d.createdAt,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return {
+      studentName: d.studentName || '',
+      nim: d.nim || '',
+      course: d.course || '',
+      lecturer: d.lecturer || '',
+      department: d.department || '',
+      faculty: d.faculty || '',
+      university: d.university || '',
+      academicYear: d.academicYear || '',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function upsertUserProfile(
   user: User,
   identity?: Partial<StudentIdentity>
@@ -147,18 +301,19 @@ export async function upsertUserProfile(
   try {
     const ref = doc(db, 'users', user.uid);
     const snap = await getDoc(ref);
+    const existingData = snap.exists() ? snap.data() : {};
     const baseData = {
       uid: user.uid,
       email: (user.email || 'user@example.com').slice(0, 256),
       displayName: (user.displayName || identity?.studentName || 'Engineering Student').slice(0, 120),
-      studentName: (identity?.studentName ?? '').slice(0, 120),
-      nim: (identity?.nim ?? '').slice(0, 40),
-      course: (identity?.course ?? '').slice(0, 120),
-      lecturer: (identity?.lecturer ?? '').slice(0, 120),
-      department: (identity?.department ?? '').slice(0, 120),
-      faculty: (identity?.faculty ?? '').slice(0, 120),
-      university: (identity?.university ?? '').slice(0, 160),
-      academicYear: (identity?.academicYear ?? '').slice(0, 40),
+      studentName: (identity?.studentName ?? existingData.studentName ?? '').slice(0, 120),
+      nim: (identity?.nim ?? existingData.nim ?? '').slice(0, 40),
+      course: (identity?.course ?? existingData.course ?? '').slice(0, 120),
+      lecturer: (identity?.lecturer ?? existingData.lecturer ?? '').slice(0, 120),
+      department: (identity?.department ?? existingData.department ?? '').slice(0, 120),
+      faculty: (identity?.faculty ?? existingData.faculty ?? '').slice(0, 120),
+      university: (identity?.university ?? existingData.university ?? '').slice(0, 160),
+      academicYear: (identity?.academicYear ?? existingData.academicYear ?? '').slice(0, 40),
       updatedAt: serverTimestamp(),
     };
     if (!snap.exists()) {
@@ -208,11 +363,10 @@ export async function listUserProjects(uid: string): Promise<SavedProjectRecord[
     const q = query(
       collection(db, 'projects'),
       where('ownerId', '==', uid),
-      orderBy('updatedAt', 'desc'),
-      limit(40)
+      limit(50)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
+    const list = snap.docs.map((d) => {
       const data = d.data();
       return {
         id: d.id,
@@ -226,8 +380,9 @@ export async function listUserProjects(uid: string): Promise<SavedProjectRecord[
         status: data.status,
         createdAt: formatTs(data.createdAt),
         updatedAt: formatTs(data.updatedAt),
-      };
+      } as SavedProjectRecord;
     });
+    return list.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -237,12 +392,21 @@ export async function saveUserProject(
   uid: string,
   project: Omit<SavedProjectRecord, 'ownerId' | 'createdAt' | 'updatedAt'>
 ): Promise<SavedProjectRecord> {
-  const safeId = sanitizeId(project.id);
+  const safeId = toScopedProjectId(uid, project.id);
   const path = `projects/${safeId}`;
   try {
     const ref = doc(db, 'projects', safeId);
     const existing = await getDoc(ref);
-    const cleanModel = JSON.parse(JSON.stringify(project.model));
+    const modelClone = JSON.parse(JSON.stringify(project.model)) as StructuralModel & {
+      sourceImageDataUrl?: string;
+    };
+    // Keep project documents well below Firestore 1 MiB limit by trimming huge base64 snapshots if needed
+    if (
+      typeof modelClone.sourceImageDataUrl === 'string' &&
+      modelClone.sourceImageDataUrl.length > 350_000
+    ) {
+      delete modelClone.sourceImageDataUrl;
+    }
     const cleanSummary = project.summary ? JSON.parse(JSON.stringify(project.summary)) : undefined;
 
     const payload: Record<string, unknown> = {
@@ -251,7 +415,7 @@ export async function saveUserProject(
       course: (project.course || 'Analisis Struktur').slice(0, 120),
       structureType: project.structureType,
       problemText: (project.problemText || '').slice(0, 5000),
-      model: cleanModel,
+      model: modelClone,
       status: project.status,
       updatedAt: serverTimestamp(),
       createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
@@ -266,6 +430,7 @@ export async function saveUserProject(
       ...project,
       id: safeId,
       ownerId: uid,
+      model: modelClone,
       createdAt: existing.exists() ? formatTs(existing.data().createdAt) : nowIso,
       updatedAt: nowIso,
     };
@@ -290,11 +455,10 @@ export async function listUserReports(uid: string): Promise<SavedReportRecord[]>
     const q = query(
       collection(db, 'reports'),
       where('ownerId', '==', uid),
-      orderBy('createdAt', 'desc'),
-      limit(30)
+      limit(40)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
+    const list = snap.docs.map((d) => {
       const data = d.data();
       return {
         id: d.id,
@@ -307,8 +471,9 @@ export async function listUserReports(uid: string): Promise<SavedReportRecord[]>
         university: data.university || '',
         format: data.format,
         createdAt: formatTs(data.createdAt),
-      };
+      } as SavedReportRecord;
     });
+    return list.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -319,7 +484,7 @@ export async function recordUserReport(
   report: Omit<SavedReportRecord, 'ownerId' | 'createdAt'>
 ): Promise<void> {
   const safeId = sanitizeId(report.id);
-  const safeProjId = sanitizeId(report.projectId);
+  const safeProjId = toScopedProjectId(uid, report.projectId);
   const path = `reports/${safeId}`;
   try {
     await setDoc(doc(db, 'reports', safeId), {
@@ -335,5 +500,386 @@ export async function recordUserReport(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+function mapSubscriptionSnap(
+  uid: string,
+  data: Record<string, unknown>
+): UserSubscriptionRecord {
+  const trialStartedAtMs = toMillis(data.trialStartedAt);
+  const trialDays = typeof data.trialDays === 'number' ? data.trialDays : TRIAL_DURATION_DAYS;
+  const trialExpiresAtMs = trialStartedAtMs
+    ? trialStartedAtMs + trialDays * 24 * 60 * 60 * 1000
+    : undefined;
+  return {
+    uid,
+    email: String(data.email || ''),
+    plan: data.plan === 'lifetime' ? 'lifetime' : 'trial',
+    trialStartedAtMs,
+    trialExpiresAtMs,
+    trialDays,
+    lifetimeActivatedAt: data.lifetimeActivatedAt ? formatTs(data.lifetimeActivatedAt) : undefined,
+    danaNumberPaid: data.danaNumberPaid ? String(data.danaNumberPaid) : undefined,
+    activationCode: data.activationCode ? String(data.activationCode) : undefined,
+    approvedBy: data.approvedBy ? String(data.approvedBy) : undefined,
+    createdAt: formatTs(data.createdAt),
+    updatedAt: formatTs(data.updatedAt),
+  };
+}
+
+export function subscribeUserSubscription(
+  uid: string,
+  onUpdate: (sub: UserSubscriptionRecord | null) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const path = `subscriptions/${uid}`;
+  const ref = doc(db, 'subscriptions', uid);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+      } else {
+        onUpdate(mapSubscriptionSnap(uid, snap.data()));
+      }
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.GET, path);
+      }
+    }
+  );
+}
+
+export async function startFiveDayTrial(user: User): Promise<UserSubscriptionRecord> {
+  const path = `subscriptions/${user.uid}`;
+  try {
+    const ref = doc(db, 'subscriptions', user.uid);
+    await setDoc(ref, {
+      uid: user.uid,
+      email: (user.email || 'user@example.com').slice(0, 256),
+      plan: 'trial',
+      trialStartedAt: serverTimestamp(),
+      trialDays: TRIAL_DURATION_DAYS,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const fresh = await getDocFromServer(ref);
+    if (fresh.exists()) {
+      return mapSubscriptionSnap(user.uid, fresh.data());
+    }
+    const now = Date.now();
+    return {
+      uid: user.uid,
+      email: user.email || '',
+      plan: 'trial',
+      trialStartedAtMs: now,
+      trialExpiresAtMs: now + TRIAL_DURATION_DAYS * 24 * 60 * 60 * 1000,
+      trialDays: TRIAL_DURATION_DAYS,
+      createdAt: new Date(now).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function submitDanaPaymentRequest(
+  user: User,
+  input: {
+    senderName: string;
+    senderPhone: string;
+    referenceNo?: string;
+    amount: number;
+    uniqueCode: number;
+  }
+): Promise<DanaPaymentRequestRecord> {
+  const reqId = `pay_${user.uid.slice(0, 16)}_${Date.now()}`;
+  const path = `payment_requests/${reqId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      id: reqId,
+      uid: user.uid,
+      email: (user.email || 'user@example.com').slice(0, 256),
+      displayName: (user.displayName || input.senderName || 'Pengguna').slice(0, 120),
+      targetDanaNumber: DANA_NUMBER,
+      amount: Math.max(LIFETIME_PRICE_IDR, Math.min(20000, Math.round(input.amount))),
+      uniqueCode: Math.max(0, Math.min(999, Math.round(input.uniqueCode))),
+      senderName: input.senderName.trim().slice(0, 120),
+      senderPhone: input.senderPhone.trim().slice(0, 32),
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (input.referenceNo && input.referenceNo.trim()) {
+      payload.referenceNo = input.referenceNo.trim().slice(0, 80);
+    }
+    await setDoc(doc(db, 'payment_requests', reqId), payload);
+    const nowIso = new Date().toISOString();
+    return {
+      id: reqId,
+      uid: user.uid,
+      email: String(payload.email),
+      displayName: String(payload.displayName),
+      targetDanaNumber: DANA_NUMBER,
+      amount: Number(payload.amount),
+      uniqueCode: Number(payload.uniqueCode),
+      senderName: String(payload.senderName),
+      senderPhone: String(payload.senderPhone),
+      referenceNo: payload.referenceNo ? String(payload.referenceNo) : undefined,
+      status: 'pending',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function listUserPaymentRequests(uid: string): Promise<DanaPaymentRequestRecord[]> {
+  const path = 'payment_requests';
+  try {
+    const q = query(
+      collection(db, 'payment_requests'),
+      where('uid', '==', uid),
+      limit(20)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          uid: data.uid,
+          email: data.email,
+          displayName: data.displayName,
+          targetDanaNumber: data.targetDanaNumber,
+          amount: Number(data.amount),
+          uniqueCode: Number(data.uniqueCode),
+          senderName: data.senderName,
+          senderPhone: data.senderPhone,
+          referenceNo: data.referenceNo,
+          status: data.status,
+          adminNote: data.adminNote,
+          createdAt: formatTs(data.createdAt),
+          updatedAt: formatTs(data.updatedAt),
+        } as DanaPaymentRequestRecord;
+      })
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function redeemActivationCode(user: User, rawCode: string): Promise<void> {
+  const code = rawCode.trim().toUpperCase();
+  if (!/^[A-Z0-9_\-]{6,64}$/.test(code)) {
+    throw new Error('Format kode aktivasi tidak valid (minimal 6 karakter huruf/angka).');
+  }
+  const codeRef = doc(db, 'activation_codes', code);
+  const subRef = doc(db, 'subscriptions', user.uid);
+  const codeSnap = await getDoc(codeRef);
+  if (!codeSnap.exists()) {
+    throw new Error('Kode aktivasi tidak ditemukan. Periksa kembali kode dari Admin Surya.');
+  }
+  if (codeSnap.data().used) {
+    throw new Error('Kode aktivasi ini sudah pernah digunakan.');
+  }
+
+  const subSnap = await getDoc(subRef);
+  const batch = writeBatch(db);
+  batch.update(codeRef, {
+    used: true,
+    redeemedBy: user.uid,
+    redeemedEmail: (user.email || '').slice(0, 256),
+    redeemedAt: serverTimestamp(),
+  });
+
+  if (subSnap.exists()) {
+    batch.update(subRef, {
+      plan: 'lifetime',
+      lifetimeActivatedAt: serverTimestamp(),
+      activationCode: code,
+      danaNumberPaid: DANA_NUMBER,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.set(subRef, {
+      uid: user.uid,
+      email: (user.email || 'user@example.com').slice(0, 256),
+      plan: 'lifetime',
+      lifetimeActivatedAt: serverTimestamp(),
+      activationCode: code,
+      danaNumberPaid: DANA_NUMBER,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `activation_codes/${code}`);
+  }
+}
+
+export async function adminListPaymentRequests(): Promise<DanaPaymentRequestRecord[]> {
+  const path = 'payment_requests';
+  try {
+    const snap = await getDocs(query(collection(db, 'payment_requests'), limit(80)));
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          uid: data.uid,
+          email: data.email,
+          displayName: data.displayName,
+          targetDanaNumber: data.targetDanaNumber,
+          amount: Number(data.amount),
+          uniqueCode: Number(data.uniqueCode),
+          senderName: data.senderName,
+          senderPhone: data.senderPhone,
+          referenceNo: data.referenceNo,
+          status: data.status,
+          adminNote: data.adminNote,
+          createdAt: formatTs(data.createdAt),
+          updatedAt: formatTs(data.updatedAt),
+        } as DanaPaymentRequestRecord;
+      })
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function adminApprovePaymentRequest(
+  adminUser: User,
+  req: DanaPaymentRequestRecord,
+  adminNote = 'Pembayaran DANA Rp 15.000 terverifikasi'
+): Promise<void> {
+  const reqRef = doc(db, 'payment_requests', req.id);
+  const subRef = doc(db, 'subscriptions', req.uid);
+  const subSnap = await getDoc(subRef);
+
+  const batch = writeBatch(db);
+  batch.update(reqRef, {
+    status: 'approved',
+    adminNote: adminNote.slice(0, 250),
+    updatedAt: serverTimestamp(),
+  });
+
+  if (subSnap.exists()) {
+    const existingData = subSnap.data();
+    batch.set(subRef, {
+      ...existingData,
+      uid: req.uid,
+      email: (req.email || existingData.email || 'user@example.com').slice(0, 256),
+      plan: 'lifetime',
+      lifetimeActivatedAt: serverTimestamp(),
+      danaNumberPaid: DANA_NUMBER,
+      approvedBy: (adminUser.email || ADMIN_EMAIL).slice(0, 256),
+      createdAt: existingData.createdAt,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.set(subRef, {
+      uid: req.uid,
+      email: (req.email || 'user@example.com').slice(0, 256),
+      plan: 'lifetime',
+      lifetimeActivatedAt: serverTimestamp(),
+      danaNumberPaid: DANA_NUMBER,
+      approvedBy: (adminUser.email || ADMIN_EMAIL).slice(0, 256),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `payment_requests/${req.id}`);
+  }
+}
+
+export async function adminRejectPaymentRequest(
+  reqId: string,
+  reason = 'Bukti/nominal transfer DANA belum sesuai. Silakan kirim ulang.'
+): Promise<void> {
+  const path = `payment_requests/${reqId}`;
+  try {
+    await updateDoc(doc(db, 'payment_requests', reqId), {
+      status: 'rejected',
+      adminNote: reason.slice(0, 250),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminListActivationCodes(): Promise<ActivationCodeRecord[]> {
+  const path = 'activation_codes';
+  try {
+    const snap = await getDocs(query(collection(db, 'activation_codes'), limit(50)));
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          code: d.id,
+          used: Boolean(data.used),
+          createdBy: String(data.createdBy || ''),
+          redeemedBy: data.redeemedBy ? String(data.redeemedBy) : undefined,
+          redeemedEmail: data.redeemedEmail ? String(data.redeemedEmail) : undefined,
+          note: data.note ? String(data.note) : undefined,
+          createdAt: formatTs(data.createdAt),
+          redeemedAt: data.redeemedAt ? formatTs(data.redeemedAt) : undefined,
+        } as ActivationCodeRecord;
+      })
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function adminCreateActivationCode(
+  adminUser: User,
+  note = 'Voucher Selamanya DANA 15K'
+): Promise<ActivationCodeRecord> {
+  const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
+  const code = `SURYA-${rand}`;
+  const path = `activation_codes/${code}`;
+  try {
+    await setDoc(doc(db, 'activation_codes', code), {
+      code,
+      used: false,
+      createdBy: (adminUser.email || ADMIN_EMAIL).slice(0, 256),
+      note: note.trim().slice(0, 120),
+      createdAt: serverTimestamp(),
+    });
+    return {
+      code,
+      used: false,
+      createdBy: adminUser.email || ADMIN_EMAIL,
+      note,
+      createdAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function adminListSubscriptions(): Promise<UserSubscriptionRecord[]> {
+  const path = 'subscriptions';
+  try {
+    const snap = await getDocs(query(collection(db, 'subscriptions'), limit(80)));
+    return snap.docs
+      .map((d) => mapSubscriptionSnap(d.id, d.data()))
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
   }
 }

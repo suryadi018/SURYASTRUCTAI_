@@ -1,0 +1,566 @@
+import React, { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  Clock,
+  Copy,
+  CreditCard,
+  KeyRound,
+  LogIn,
+  LogOut,
+  MessageCircle,
+  ShieldCheck,
+  Sparkles,
+  AlertTriangle,
+  X,
+} from 'lucide-react';
+import {
+  DANA_NUMBER,
+  LIFETIME_PRICE_IDR,
+  TRIAL_DURATION_DAYS,
+  computeUniqueCode,
+  formatGoogleAuthError,
+  listUserPaymentRequests,
+  redeemActivationCode,
+  signInWithGoogle,
+  signOutUser,
+  startFiveDayTrial,
+  submitDanaPaymentRequest,
+  type DanaPaymentRequestRecord,
+  type User,
+  type UserSubscriptionRecord,
+} from '../lib/firebase';
+
+interface AccessGateModalProps {
+  user: User | null;
+  authReady: boolean;
+  subscription: UserSubscriptionRecord | null;
+  subscriptionLoading: boolean;
+  isAdmin: boolean;
+  isTrialExpired: boolean;
+  trialDaysLeft: number;
+  isUpgradeModalOnly?: boolean;
+  onCloseUpgradeModal?: () => void;
+  onToast: (msg: string) => void;
+}
+
+export function AccessGateModal({
+  user,
+  authReady,
+  subscription,
+  subscriptionLoading,
+  isAdmin,
+  isTrialExpired,
+  trialDaysLeft,
+  isUpgradeModalOnly = false,
+  onCloseUpgradeModal,
+  onToast,
+}: AccessGateModalProps) {
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [startingTrial, setStartingTrial] = useState(false);
+
+  const [senderName, setSenderName] = useState('');
+  const [senderPhone, setSenderPhone] = useState('');
+  const [referenceNo, setReferenceNo] = useState('');
+  const [submittingPayment, setSubmittingPayment] = useState(false);
+  const [paymentRequests, setPaymentRequests] = useState<DanaPaymentRequestRecord[]>([]);
+
+  const [voucherCode, setVoucherCode] = useState('');
+  const [redeemingCode, setRedeemingCode] = useState(false);
+  const [gateError, setGateError] = useState<string | null>(null);
+
+  const uniqueCode = user ? computeUniqueCode(user.uid) : 0;
+  const totalTransferAmount = LIFETIME_PRICE_IDR + uniqueCode;
+
+  useEffect(() => {
+    if (user) {
+      setSenderName((prev) => prev || user.displayName || '');
+      listUserPaymentRequests(user.uid)
+        .then(setPaymentRequests)
+        .catch(() => {});
+    } else {
+      setPaymentRequests([]);
+    }
+  }, [user]);
+
+  const handleGoogleSignIn = async () => {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setAuthError(formatGoogleAuthError(err));
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleStartTrial = async () => {
+    if (!user) return;
+    setStartingTrial(true);
+    setGateError(null);
+    try {
+      await startFiveDayTrial(user);
+      onToast(`Trial gratis ${TRIAL_DURATION_DAYS} hari berhasil diaktifkan!`);
+    } catch (err) {
+      setGateError(
+        err instanceof Error ? err.message : 'Gagal mengaktifkan trial 5 hari.'
+      );
+    } finally {
+      setStartingTrial(false);
+    }
+  };
+
+  const handleCopy = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      onToast(`${label} (${value}) disalin.`);
+    } catch {
+      onToast(`Salin manual: ${value}`);
+    }
+  };
+
+  const handleSubmitDana = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    if (senderName.trim().length < 2 || senderPhone.trim().length < 6) {
+      setGateError('Isi Nama Pengirim DANA dan Nomor HP DANA Anda dengan benar.');
+      return;
+    }
+    setSubmittingPayment(true);
+    setGateError(null);
+    try {
+      const created = await submitDanaPaymentRequest(user, {
+        senderName,
+        senderPhone,
+        referenceNo,
+        amount: totalTransferAmount,
+        uniqueCode,
+      });
+      setPaymentRequests((prev) => [created, ...prev]);
+      setReferenceNo('');
+      onToast('Konfirmasi transfer DANA terkirim! Akun otomatis terbuka setelah diverifikasi.');
+    } catch (err) {
+      setGateError(
+        err instanceof Error ? err.message : 'Gagal mengirim konfirmasi transfer DANA.'
+      );
+    } finally {
+      setSubmittingPayment(false);
+    }
+  };
+
+  const handleRedeemCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !voucherCode.trim()) return;
+    setRedeemingCode(true);
+    setGateError(null);
+    try {
+      await redeemActivationCode(user, voucherCode);
+      setVoucherCode('');
+      onToast('Kode aktivasi valid! Akses SURYASTRUCT AI Selamanya aktif.');
+      onCloseUpgradeModal?.();
+    } catch (err) {
+      setGateError(err instanceof Error ? err.message : 'Gagal menukarkan kode aktivasi.');
+    } finally {
+      setRedeemingCode(false);
+    }
+  };
+
+  if (!authReady || (user && subscriptionLoading && !isAdmin && !isUpgradeModalOnly)) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#070B14] text-slate-100 p-6">
+        <div className="text-center space-y-3">
+          <div className="w-10 h-10 mx-auto rounded-full border-2 border-cyan-500 border-t-transparent animate-spin" />
+          <p className="text-sm font-medium text-slate-300">
+            Menghubungkan akun Google &amp; status langganan...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // Step 1: Wajib Login Google dulu
+  if (!user) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#070B14] text-slate-100 p-4 sm:p-6">
+        <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 rounded-2xl border border-slate-800 bg-[#0C1322] overflow-hidden shadow-2xl">
+          <div className="lg:col-span-6 p-6 sm:p-8 flex flex-col justify-between gap-6 border-b lg:border-b-0 lg:border-r border-slate-800">
+            <div className="space-y-4">
+              <div className="flex items-center gap-3">
+                <img
+                  src="/src/assets/images/suryastruct_logo_mark_1796912365338.jpg"
+                  alt="Logo SURYASTRUCT AI"
+                  className="w-11 h-11 rounded-xl object-cover border border-cyan-500/40"
+                />
+                <div>
+                  <p className="text-xs font-bold tracking-wider uppercase text-cyan-400">
+                    SURYASTRUCT AI
+                  </p>
+                  <h1 className="text-xl sm:text-2xl font-display font-bold text-white">
+                    Laboratorium Analisis Struktur 2D/3D
+                  </h1>
+                </div>
+              </div>
+
+              <p className="text-sm text-slate-300 leading-relaxed">
+                Masuk dengan akun Google Anda terlebih dahulu untuk mengakses AI Photo Solver, perhitungan Mekanika Teknik &amp; FEM presisi, serta menyimpan seluruh riwayat proyek Anda otomatis di cloud lintas perangkat.
+              </p>
+
+              <div className="space-y-2.5 text-xs text-slate-300 pt-1">
+                <div className="flex items-start gap-2.5">
+                  <Sparkles className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-white">Trial Gratis 5 Hari</strong> penuh untuk pengguna baru setelah login Google.
+                  </span>
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <CreditCard className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-white">Akses Selamanya Rp 15.000</strong> (sekali bayar via DANA{' '}
+                    <span className="font-mono text-emerald-300">{DANA_NUMBER}</span>).
+                  </span>
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <ShieldCheck className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-white">Riwayat Tersimpan di Akun Google:</strong> Buka soal &amp; hasil analisis yang sama dari HP maupun laptop lain tanpa hilang.
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={handleGoogleSignIn}
+                disabled={signingIn}
+                className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-3.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-bold text-sm transition-colors shadow-lg shadow-cyan-500/15"
+              >
+                <LogIn className="w-4 h-4" />
+                {signingIn ? 'Membuka Google Login...' : 'Masuk dengan Google (Wajib)'}
+              </button>
+
+              {authError && (
+                <div className="p-3.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs text-rose-200 flex items-start gap-2.5 leading-relaxed">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <span>{authError}</span>
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-400 text-center">
+                Butuh bantuan login atau aktivasi? Hubungi WhatsApp Surya:{' '}
+                <a
+                  href="https://wa.me/6285823404991"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-emerald-400 hover:underline font-semibold"
+                >
+                  0858-2340-4991
+                </a>
+              </p>
+            </div>
+          </div>
+
+          <div className="lg:col-span-6 relative min-h-[260px] bg-slate-950">
+            <img
+              src="/src/assets/images/suryastruct_hero_blueprint_1796912365190.jpg"
+              alt="Finite element structural analysis"
+              className="w-full h-full object-cover opacity-85"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#070B14] via-[#070B14]/40 to-transparent flex flex-col justify-end p-6">
+              <p className="text-xs font-mono text-cyan-400">DIRECT STIFFNESS &amp; FEM ENGINE</p>
+              <p className="text-base font-semibold text-white mt-1">
+                FBD · Gaya Normal (N) · Geser (Q) · Momen (M) · Deformasi 3D · Laporan Word &amp; Excel A4
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Step 2: Logged in -> Choose 5-Day Trial OR Rp 15.000 Lifetime (or Upgrade modal)
+  const latestReq = paymentRequests[0];
+
+  return (
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-[#070B14]/95 backdrop-blur-sm text-slate-100 p-4 sm:p-6 flex items-start sm:items-center justify-center">
+      <div className="w-full max-w-5xl rounded-2xl border border-slate-800 bg-[#0C1322] shadow-2xl overflow-hidden my-4">
+        {/* Top bar */}
+        <div className="px-6 py-4 border-b border-slate-800 bg-[#090E1A] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <img
+              src="/src/assets/images/suryastruct_logo_mark_1796912365338.jpg"
+              alt="Logo SURYASTRUCT AI"
+              className="w-9 h-9 rounded-lg object-cover border border-cyan-500/40"
+            />
+            <div>
+              <h2 className="text-base font-bold text-white">
+                {isUpgradeModalOnly
+                  ? 'Upgrade ke Akses Selamanya (Rp 15.000)'
+                  : isTrialExpired
+                    ? 'Masa Trial Gratis 5 Hari Berakhir — Aktifkan Akses Selamanya'
+                    : 'Pilih Paket Akses SURYASTRUCT AI'}
+              </h2>
+              <p className="text-xs text-slate-400">
+                Login sebagai <span className="text-cyan-400 font-semibold">{user.email}</span>
+                {isUpgradeModalOnly && subscription?.plan === 'trial'
+                  ? ` · Sisa masa trial: ${trialDaysLeft} hari`
+                  : ''}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {isUpgradeModalOnly && onCloseUpgradeModal && (
+              <button
+                type="button"
+                onClick={onCloseUpgradeModal}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 text-xs font-medium hover:bg-slate-800"
+              >
+                <X className="w-3.5 h-3.5" /> Tutup
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => signOutUser()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            >
+              <LogOut className="w-3.5 h-3.5" /> Ganti Akun Google
+            </button>
+          </div>
+        </div>
+
+        <div className="p-6 space-y-5">
+          {gateError && (
+            <div className="p-3.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs text-rose-200 flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{gateError}</span>
+            </div>
+          )}
+
+          {latestReq && (
+            <div
+              className={`p-4 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-3 ${
+                latestReq.status === 'approved'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                  : latestReq.status === 'rejected'
+                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+              }`}
+            >
+              <div className="space-y-1">
+                <p className="font-bold">
+                  Status Pembayaran DANA Anda:{' '}
+                  {latestReq.status === 'pending'
+                    ? 'MENUNGGU VERIFIKASI (Otomatis terbuka begitu disetujui)'
+                    : latestReq.status === 'approved'
+                      ? 'DISETUJUI — SELAMANYA AKTIF'
+                      : 'PERLU KONFIRMASI ULANG'}
+                </p>
+                <p className="opacity-90">
+                  Nominal: Rp {latestReq.amount.toLocaleString('id-ID')} · Pengirim: {latestReq.senderName} ({latestReq.senderPhone})
+                  {latestReq.adminNote ? ` · Catatan: ${latestReq.adminNote}` : ''}
+                </p>
+              </div>
+              <a
+                href={`https://wa.me/6285823404991?text=${encodeURIComponent(
+                  `Halo Admin Surya, saya sudah bayar langganan SURYASTRUCT AI ke DANA ${DANA_NUMBER}.\nEmail Google: ${user.email}\nNominal Unik: Rp ${latestReq.amount.toLocaleString('id-ID')}\nPengirim: ${latestReq.senderName} (${latestReq.senderPhone})\nRef: ${latestReq.referenceNo || '-'}`
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                Konfirmasi Cepat via WA
+              </a>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            {/* Option 1: 5-Day Free Trial */}
+            {!isUpgradeModalOnly && (
+              <div className="lg:col-span-5 p-5 rounded-xl border border-slate-800 bg-[#080D18] flex flex-col justify-between gap-4">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-cyan-400">
+                      OPSI 1 · COBA GRATIS
+                    </span>
+                    <Clock className="w-4 h-4 text-cyan-400" />
+                  </div>
+                  <h3 className="text-xl font-bold text-white">Trial Gratis 5 Hari</h3>
+                  <p className="text-2xl font-mono font-bold text-cyan-400">
+                    Rp 0 <span className="text-xs font-normal text-slate-400">/ 5 hari penuh</span>
+                  </p>
+                  <ul className="space-y-2 text-xs text-slate-300 pt-1">
+                    <li className="flex items-center gap-2">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      AI Photo Solver (baca foto soal otomatis)
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      Diagram FBD, N, Q, M &amp; Animasi FEM 3D
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      Ekspor Word (.DOCX) &amp; Excel (.XLSX) A4
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      Riwayat tersimpan otomatis di akun Google Anda
+                    </li>
+                  </ul>
+                </div>
+
+                {isTrialExpired ? (
+                  <div className="p-3 rounded-lg border border-rose-500/30 bg-rose-500/10 text-xs text-rose-200">
+                    Masa trial gratis 5 hari untuk akun Google <span className="font-semibold">{user.email}</span> sudah selesai. Silakan lanjutkan dengan berlangganan Rp 15.000 selamanya di sebelah kanan.
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleStartTrial}
+                    disabled={startingTrial}
+                    className="w-full py-3 rounded-xl border border-cyan-500/60 bg-cyan-500/15 hover:bg-cyan-500 hover:text-slate-950 text-cyan-300 font-bold text-sm transition-colors disabled:opacity-60"
+                  >
+                    {startingTrial ? 'Mengaktifkan Trial...' : 'Mulai Trial Gratis 5 Hari Sekarang'}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Option 2: Rp 15.000 Lifetime via DANA 085242394989 */}
+            <div
+              className={`${
+                isUpgradeModalOnly ? 'lg:col-span-12' : 'lg:col-span-7'
+              } p-5 rounded-xl border-2 border-emerald-500/60 bg-[#080D18] space-y-4`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
+                    OPSI 2 · AKSES PERMANEN (BEST VALUE)
+                  </span>
+                  <h3 className="text-xl font-bold text-white mt-0.5">
+                    Langganan Selamanya — Bayar Sekali
+                  </h3>
+                </div>
+                <div className="text-right">
+                  <p className="text-2xl font-mono font-bold text-emerald-400">Rp 15.000</p>
+                  <p className="text-[11px] text-slate-400">Aktif permanen selamanya</p>
+                </div>
+              </div>
+
+              {/* DANA Payment Box */}
+              <div className="p-4 rounded-xl border border-slate-800 bg-[#0C1322] grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <p className="text-slate-400">Transfer ke Nomor DANA:</p>
+                  <div className="flex items-center gap-2 mt-1">
+                    <span className="text-lg font-mono font-bold text-white">{DANA_NUMBER}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(DANA_NUMBER, 'Nomor DANA')}
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 inline-flex items-center gap-1"
+                    >
+                      <Copy className="w-3 h-3" /> Salin
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <p className="text-slate-400">Nominal Unik Akun Anda:</p>
+                  <div className="flex items-center gap-2 mt-1">
+                    <span className="text-lg font-mono font-bold text-emerald-400">
+                      Rp {totalTransferAmount.toLocaleString('id-ID')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(String(totalTransferAmount), 'Nominal transfer')}
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-emerald-400 inline-flex items-center gap-1"
+                    >
+                      <Copy className="w-3 h-3" /> Salin
+                    </button>
+                  </div>
+                </div>
+                <p className="sm:col-span-2 text-[11px] text-slate-400">
+                  Kode unik <span className="font-mono text-emerald-300">+{uniqueCode}</span> memudahkan pencocokan otomatis transfer ke akun Google{' '}
+                  <span className="text-slate-200">{user.email}</span>. (Transfer tepat Rp 15.000 juga tetap diterima).
+                </p>
+              </div>
+
+              {/* Form Konfirmasi DANA */}
+              <form onSubmit={handleSubmitDana} className="space-y-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <label className="space-y-1">
+                    <span className="text-slate-300 font-medium">Nama Pengirim DANA</span>
+                    <input
+                      type="text"
+                      required
+                      value={senderName}
+                      onChange={(e) => setSenderName(e.target.value)}
+                      placeholder="Nama di akun DANA"
+                      className="w-full rounded-lg border border-slate-700 bg-[#0C1322] px-3 py-2 text-white"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-300 font-medium">No. HP / DANA Anda</span>
+                    <input
+                      type="text"
+                      required
+                      value={senderPhone}
+                      onChange={(e) => setSenderPhone(e.target.value)}
+                      placeholder="08xxxxxxxxxx"
+                      className="w-full rounded-lg border border-slate-700 bg-[#0C1322] px-3 py-2 text-white"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-300 font-medium">ID Transaksi / Jam (Opsional)</span>
+                    <input
+                      type="text"
+                      value={referenceNo}
+                      onChange={(e) => setReferenceNo(e.target.value)}
+                      placeholder="Contoh: 14:25 WIB"
+                      className="w-full rounded-lg border border-slate-700 bg-[#0C1322] px-3 py-2 text-white"
+                    />
+                  </label>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submittingPayment}
+                  className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-sm transition-colors"
+                >
+                  {submittingPayment
+                    ? 'Mengirim Konfirmasi...'
+                    : `Saya Sudah Transfer Rp ${totalTransferAmount.toLocaleString('id-ID')} ke DANA ${DANA_NUMBER}`}
+                </button>
+              </form>
+
+              {/* Redeem Instant Activation Code */}
+              <form
+                onSubmit={handleRedeemCode}
+                className="pt-3 border-t border-slate-800 flex flex-wrap items-center gap-2 text-xs"
+              >
+                <div className="flex items-center gap-1.5 text-slate-300 font-medium">
+                  <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Punya Kode Aktivasi Instan?</span>
+                </div>
+                <input
+                  type="text"
+                  value={voucherCode}
+                  onChange={(e) => setVoucherCode(e.target.value.toUpperCase())}
+                  placeholder="SURYA-XXXXXX"
+                  className="flex-1 min-w-[160px] rounded-lg border border-slate-700 bg-[#0C1322] px-3 py-1.5 font-mono uppercase text-white"
+                />
+                <button
+                  type="submit"
+                  disabled={redeemingCode || !voucherCode.trim()}
+                  className="px-4 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 font-bold"
+                >
+                  {redeemingCode ? 'Memeriksa...' : 'Aktifkan Otomatis'}
+                </button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

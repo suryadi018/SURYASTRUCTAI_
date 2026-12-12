@@ -24,6 +24,8 @@ import {
   CheckCircle2,
   MessageCircle,
   Send,
+  ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import { SAMPLE_MODELS } from './engine/presets';
 import { solveStructure } from './engine/solver';
@@ -31,7 +33,8 @@ import type { StructuralModel, StudentIdentity } from './engine/types';
 import {
   auth,
   deleteUserProject,
-  fetchUserIdentity,
+  formatGoogleAuthError,
+  isUserAdmin,
   listUserProjects,
   listUserReports,
   onAuthStateChanged,
@@ -39,11 +42,15 @@ import {
   saveUserProject,
   signInWithGoogle,
   signOutUser,
+  subscribeUserSubscription,
+  syncUserProfileOnLogin,
   testConnection,
+  toScopedProjectId,
   upsertUserProfile,
   type SavedProjectRecord,
   type SavedReportRecord,
   type User,
+  type UserSubscriptionRecord,
 } from './lib/firebase';
 import { PhotoSolverPanel } from './components/PhotoSolverPanel';
 import type { DiagramMode } from './components/SvgDiagramCanvas';
@@ -56,6 +63,8 @@ import { CalculatorPanel } from './components/CalculatorPanel';
 import { ReportGeneratorPanel } from './components/ReportGeneratorPanel';
 import { ProjectsHistoryPanel } from './components/ProjectsHistoryPanel';
 import { SettingsAboutPanel } from './components/SettingsAboutPanel';
+import { AccessGateModal } from './components/AccessGateModal';
+import { AdminBillingPanel } from './components/AdminBillingPanel';
 
 type NavSection =
   | 'dashboard'
@@ -68,6 +77,7 @@ type NavSection =
   | 'report'
   | 'history'
   | 'wa_report'
+  | 'admin_billing'
   | 'settings';
 
 type AnalysisSubTab = 'diagrams' | 'steps' | 'section_cut';
@@ -182,13 +192,17 @@ export default function App() {
   });
 
   const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [subscription, setSubscription] = useState<UserSubscriptionRecord | null>(null);
+  const [subscriptionLoading, setSubscriptionLoading] = useState(false);
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [waCategory, setWaCategory] = useState<string>('Kendala Teknis / Bug');
   const [waNote, setWaNote] = useState<string>('');
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
-    window.setTimeout(() => setToastMsg(null), 2800);
+    window.setTimeout(() => setToastMsg(null), 3200);
   };
 
   // Sync dark class on html element
@@ -208,36 +222,78 @@ export default function App() {
     }
   }, []);
 
-  // Firebase Auth & Connection Bootstrap
+  // Firebase Auth, Cloud Profile & Cross-Device History Bootstrap
   useEffect(() => {
     testConnection();
     const unsub = onAuthStateChanged(auth, async (u) => {
       setUser(u);
+      setAuthReady(true);
       if (u) {
+        setSubscriptionLoading(true);
         try {
-          await upsertUserProfile(u, identity);
-          const remoteId = await fetchUserIdentity(u.uid);
-          if (remoteId && (remoteId.studentName || remoteId.nim)) {
-            setIdentity((prev) => ({
-              ...prev,
-              ...remoteId,
-            }));
+          const remoteId = await syncUserProfileOnLogin(u);
+          if (remoteId) {
+            setIdentity((prev) => {
+              const merged = {
+                ...prev,
+                ...Object.fromEntries(
+                  Object.entries(remoteId).filter(([, v]) => Boolean(v && String(v).trim()))
+                ),
+              };
+              try {
+                localStorage.setItem(LOCAL_IDENTITY_KEY, JSON.stringify(merged));
+              } catch {
+                // ignore
+              }
+              return merged;
+            });
           }
-          const remoteProjs = await listUserProjects(u.uid);
-          if (remoteProjs.length > 0) {
-            setProjects(remoteProjs);
-          }
-          const remoteReports = await listUserReports(u.uid);
-          if (remoteReports.length > 0) {
-            setReports(remoteReports);
+          const [remoteProjs, remoteReports] = await Promise.all([
+            listUserProjects(u.uid),
+            listUserReports(u.uid),
+          ]);
+          setProjects(remoteProjs);
+          setReports(remoteReports);
+          try {
+            localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(remoteProjs));
+            localStorage.setItem(LOCAL_REPORTS_KEY, JSON.stringify(remoteReports));
+          } catch {
+            // ignore
           }
         } catch (err) {
           console.error('Sync profile/projects warning:', err);
         }
+      } else {
+        setSubscription(null);
+        setSubscriptionLoading(false);
+        setShowUpgradeModal(false);
+        setProjects([]);
+        setReports([]);
       }
     });
     return unsub;
   }, []);
+
+  // Live Subscription Listener (automatically unlocks the instant Admin approves DANA payment)
+  useEffect(() => {
+    if (!authReady || !user) return;
+    setSubscriptionLoading(true);
+    const unsubSub = subscribeUserSubscription(
+      user.uid,
+      (sub) => {
+        setSubscription(sub);
+        setSubscriptionLoading(false);
+        if (sub?.plan === 'lifetime') {
+          setShowUpgradeModal(false);
+        }
+      },
+      (err) => {
+        console.error('Subscription listener error:', err);
+        setSubscriptionLoading(false);
+      }
+    );
+    return unsubSub;
+  }, [authReady, user]);
 
   // Deterministic live computational solver
   const result = useMemo(() => solveStructure(model), [model]);
@@ -259,39 +315,58 @@ export default function App() {
     showToast('Identitas mahasiswa tersimpan.');
   };
 
-  const handleSaveCurrentProject = async () => {
+  const persistProjectToCloud = async (
+    targetModel: StructuralModel,
+    rawProjId: string,
+    showFeedback: boolean
+  ): Promise<string> => {
+    const solved = solveStructure(targetModel);
     const now = new Date().toISOString();
+    const scopedId = user ? toScopedProjectId(user.uid, rawProjId) : rawProjId;
     const record: SavedProjectRecord = {
-      id: activeProjectId || `proj_${Date.now()}`,
+      id: scopedId,
       ownerId: user?.uid || 'local',
-      title: model.title,
-      course: model.course || 'Analisis Struktur',
-      structureType: model.structureType,
-      problemText: model.problemText,
-      model,
-      summary: result.summary,
-      status: result.valid ? 'solved' : 'draft',
+      title: targetModel.title,
+      course: targetModel.course || 'Analisis Struktur',
+      structureType: targetModel.structureType,
+      problemText: targetModel.problemText,
+      model: targetModel,
+      summary: solved.summary,
+      status: solved.valid ? 'solved' : 'draft',
       createdAt: now,
       updatedAt: now,
     };
 
-    const nextList = [record, ...projects.filter((p) => p.id !== record.id)];
-    setProjects(nextList);
+    setProjects((prev) => {
+      const nextList = [record, ...prev.filter((p) => p.id !== record.id)];
+      try {
+        localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(nextList));
+      } catch {
+        // ignore
+      }
+      return nextList;
+    });
     setActiveProjectId(record.id);
-    try {
-      localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(nextList));
-    } catch {
-      // ignore
-    }
 
     if (user) {
       try {
-        await saveUserProject(user.uid, record);
+        const saved = await saveUserProject(user.uid, record);
+        if (showFeedback) {
+          showToast(`Proyek "${targetModel.title}" tersimpan ke akun Google Anda.`);
+        }
+        return saved.id;
       } catch (err) {
-        console.error(err);
+        console.error('Auto-sync project warning:', err);
       }
     }
-    showToast(`Proyek "${model.title}" berhasil disimpan.`);
+    if (showFeedback) {
+      showToast(`Proyek "${targetModel.title}" berhasil disimpan.`);
+    }
+    return record.id;
+  };
+
+  const handleSaveCurrentProject = async () => {
+    await persistProjectToCloud(model, activeProjectId || `proj_${Date.now()}`, true);
   };
 
   const handleDeleteProject = async (id: string) => {
@@ -324,10 +399,15 @@ export default function App() {
       showToast('File Excel (.XLSX) rumus link & plot A4 berhasil dibuat.');
       return;
     }
+    const ensuredProjectId = await persistProjectToCloud(
+      model,
+      activeProjectId || model.id || `proj_${Date.now()}`,
+      false
+    );
     const rec: SavedReportRecord = {
       id: `rep_${Date.now()}`,
       ownerId: user?.uid || 'local',
-      projectId: activeProjectId || model.id,
+      projectId: ensuredProjectId,
       assignmentTitle: identity.assignmentTitle || model.title,
       studentName: identity.studentName || 'Mahasiswa Teknik Sipil',
       nim: identity.nim || '-',
@@ -350,8 +430,22 @@ export default function App() {
         console.error(err);
       }
     }
-    showToast(`Laporan .${format.toUpperCase()} berhasil dibuat.`);
+    showToast(`Laporan .${format.toUpperCase()} & riwayatnya tersimpan di akun Google.`);
   };
+
+  const adminMode = isUserAdmin(user);
+  const nowMs = Date.now();
+  const isTrialActive =
+    subscription?.plan === 'trial' &&
+    Boolean(subscription.trialExpiresAtMs && nowMs < subscription.trialExpiresAtMs);
+  const isTrialExpired =
+    subscription?.plan === 'trial' &&
+    Boolean(subscription.trialExpiresAtMs && nowMs >= subscription.trialExpiresAtMs);
+  const trialDaysLeft = subscription?.trialExpiresAtMs
+    ? Math.max(0, Math.ceil((subscription.trialExpiresAtMs - nowMs) / 86_400_000))
+    : 0;
+  const isLifetimeActive = adminMode || subscription?.plan === 'lifetime';
+  const hasWorkspaceAccess = Boolean(user && (isLifetimeActive || isTrialActive));
 
   const navItems: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -364,13 +458,51 @@ export default function App() {
     { id: 'report', label: 'Report Generator', icon: FileText },
     { id: 'history', label: 'History', icon: History },
     { id: 'wa_report', label: 'Report / WA Surya', icon: MessageCircle },
+    ...(adminMode ? [{ id: 'admin_billing' as NavSection, label: 'Admin DANA', icon: ShieldCheck }] : []),
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
   const activeNavLabel = navItems.find((n) => n.id === activeNav)?.label || 'Dashboard';
 
+  if (!authReady || !hasWorkspaceAccess) {
+    return (
+      <AppErrorBoundary>
+        <AccessGateModal
+          user={user}
+          authReady={authReady}
+          subscription={subscription}
+          subscriptionLoading={subscriptionLoading}
+          isAdmin={adminMode}
+          isTrialExpired={isTrialExpired}
+          trialDaysLeft={trialDaysLeft}
+          onToast={showToast}
+        />
+        {toastMsg && (
+          <div className="fixed bottom-5 right-5 z-[60] px-4 py-2.5 rounded-lg bg-slate-900 dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-semibold shadow-lg flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4" />
+            {toastMsg}
+          </div>
+        )}
+      </AppErrorBoundary>
+    );
+  }
+
   return (
     <AppErrorBoundary>
+      {showUpgradeModal && (
+        <AccessGateModal
+          user={user}
+          authReady={authReady}
+          subscription={subscription}
+          subscriptionLoading={subscriptionLoading}
+          isAdmin={adminMode}
+          isTrialExpired={isTrialExpired}
+          trialDaysLeft={trialDaysLeft}
+          isUpgradeModalOnly
+          onCloseUpgradeModal={() => setShowUpgradeModal(false)}
+          onToast={showToast}
+        />
+      )}
       <div className="min-h-screen flex bg-slate-50 dark:bg-[#070B14] text-slate-900 dark:text-slate-100">
         {/* Desktop Sidebar */}
         <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#090E1A]">
@@ -408,27 +540,51 @@ export default function App() {
             })}
           </nav>
 
-          {/* Compact Auth Footer in Sidebar */}
+          {/* Compact Auth & Plan Footer in Sidebar */}
           <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
             {user ? (
-              <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-900">
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold truncate">{user.displayName || user.email}</p>
-                  <p className="text-[11px] text-slate-500 truncate">Cloud Sync Aktif</p>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-slate-100 dark:bg-slate-900">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold truncate">{user.displayName || user.email}</p>
+                    <p
+                      className={`text-[11px] font-medium truncate ${
+                        isLifetimeActive ? 'text-emerald-500' : 'text-cyan-500'
+                      }`}
+                    >
+                      {adminMode
+                        ? 'Admin · Akses Selamanya'
+                        : isLifetimeActive
+                          ? 'Selamanya Aktif · Cloud Sync'
+                          : `Trial: Sisa ${trialDaysLeft} Hari`}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => signOutUser()}
+                    aria-label="Keluar akun Google"
+                    className="p-1.5 rounded-md hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => signOutUser()}
-                  aria-label="Keluar akun Google"
-                  className="p-1.5 rounded-md hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
+                {!isLifetimeActive && (
+                  <button
+                    type="button"
+                    onClick={() => setShowUpgradeModal(true)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition-colors"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Aktifkan Selamanya (Rp 15rb)
+                  </button>
+                )}
               </div>
             ) : (
               <button
                 type="button"
-                onClick={() => signInWithGoogle().catch(() => showToast('Login popup dibatalkan.'))}
+                onClick={() =>
+                  signInWithGoogle().catch((err) => showToast(formatGoogleAuthError(err)))
+                }
                 className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
               >
                 <LogIn className="w-3.5 h-3.5 text-cyan-500" />
@@ -480,6 +636,47 @@ export default function App() {
                   );
                 })}
               </nav>
+              {user && (
+                <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-slate-100 dark:bg-slate-900">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold truncate">{user.displayName || user.email}</p>
+                      <p
+                        className={`text-[11px] font-medium truncate ${
+                          isLifetimeActive ? 'text-emerald-500' : 'text-cyan-500'
+                        }`}
+                      >
+                        {adminMode
+                          ? 'Admin · Akses Selamanya'
+                          : isLifetimeActive
+                            ? 'Selamanya Aktif'
+                            : `Trial: Sisa ${trialDaysLeft} Hari`}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => signOutUser()}
+                      aria-label="Keluar akun Google"
+                      className="p-1.5 rounded-md hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {!isLifetimeActive && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        setShowUpgradeModal(true);
+                      }}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Aktifkan Selamanya (Rp 15rb)
+                    </button>
+                  )}
+                </div>
+              )}
             </aside>
           </div>
         )}
@@ -782,10 +979,20 @@ export default function App() {
             {activeNav === 'photo_solver' && (
               <PhotoSolverPanel
                 model={model}
-                onModelChange={setModel}
+                onModelChange={(next) => {
+                  setModel(next);
+                  const newId = `proj_${Date.now()}`;
+                  setActiveProjectId(newId);
+                  void persistProjectToCloud(next, newId, false);
+                }}
                 onSolve={() => {
                   setActiveNav('analysis_lab');
                   setAnalysisTab('diagrams');
+                  void persistProjectToCloud(
+                    model,
+                    activeProjectId || `proj_${Date.now()}`,
+                    false
+                  );
                 }}
               />
             )}
@@ -797,7 +1004,9 @@ export default function App() {
                 result={result}
                 onApplyAndSolve={(next) => {
                   setModel(next);
-                  setActiveProjectId(next.id);
+                  const projId = next.id || activeProjectId || `proj_${Date.now()}`;
+                  setActiveProjectId(projId);
+                  void persistProjectToCloud(next, projId, false);
                 }}
               />
             )}
@@ -1007,6 +1216,11 @@ export default function App() {
                   </a>
                 </div>
               </div>
+            )}
+
+            {/* 9C. ADMIN DANA VERIFICATION PANEL */}
+            {activeNav === 'admin_billing' && adminMode && user && (
+              <AdminBillingPanel adminUser={user} onToast={showToast} />
             )}
 
             {/* 10. SETTINGS & CREATOR ATTRIBUTION */}
