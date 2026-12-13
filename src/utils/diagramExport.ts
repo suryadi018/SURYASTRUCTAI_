@@ -1,4 +1,5 @@
 import type { AnalysisResult, StructuralModel } from '../engine/types';
+import { getDistributedArrowVector, resolvePointLoadVector } from '../engine/loadVectors';
 
 export type DiagramKind = 'FBD' | 'N' | 'Q' | 'M' | 'DEFORM' | 'MESH' | 'STRESS';
 
@@ -154,11 +155,11 @@ export async function renderReportDiagramPng(
       const dx = md.x2 - md.x1;
       const dy = md.y2 - md.y1;
       const L = Math.hypot(dx, dy) || 1;
-      const nx = -dy / L;
-      const ny = dx / L;
+      const mathSignDir = kind === 'M' ? -1 : 1;
+      const nx = (-dy / L) * mathSignDir;
+      const ny = -(dx / L) * mathSignDir;
 
       const getVal = (s: (typeof md.samples)[0]) => (kind === 'N' ? s.N : kind === 'Q' ? s.Q : s.M);
-      const signDir = kind === 'M' ? 1 : -1;
       const midS = md.samples[Math.floor(md.samples.length / 2)];
       const midAxial = midS.N;
       const axialHex = midAxial > 0.05 ? '#DC2626' : midAxial < -0.05 ? '#2563EB' : '#64748B';
@@ -177,7 +178,7 @@ export async function renderReportDiagramPng(
         ctx.moveTo(toX(md.x1), toY(md.y1));
         for (const s of md.samples) {
           const val = getVal(s);
-          const offset = (val / safeMaxAmp) * ampPx * signDir;
+          const offset = (val / safeMaxAmp) * ampPx;
           ctx.lineTo(toX(s.x) + nx * offset, toY(s.y) + ny * offset);
         }
         ctx.lineTo(toX(md.x2), toY(md.y2));
@@ -199,7 +200,7 @@ export async function renderReportDiagramPng(
         ctx.beginPath();
         md.samples.forEach((s, idx) => {
           const val = getVal(s);
-          const offset = (val / safeMaxAmp) * ampPx * signDir;
+          const offset = (val / safeMaxAmp) * ampPx;
           const px = toX(s.x) + nx * offset;
           const py = toY(s.y) + ny * offset;
           if (idx === 0) ctx.moveTo(px, py);
@@ -235,15 +236,15 @@ export async function renderReportDiagramPng(
         const val = getVal(pt);
         if (!isDense && Math.abs(val) < 1e-3 && pt === extremeS) continue;
         if (isDense && memberPxLen < 32) continue;
-        const offset = isColorTrussN && isDense ? 0 : (val / safeMaxAmp) * ampPx * signDir;
+        const offset = isColorTrussN && isDense ? 0 : (val / safeMaxAmp) * ampPx;
         const px = toX(pt.x) + nx * offset;
         const py = toY(pt.y) + ny * offset;
-        const labelSign = val * signDir >= 0 ? 1 : -1;
-        const lx = isColorTrussN && isDense ? px : px + nx * labelSign * (isDense ? 13 : 0);
+        const labelSign = val >= 0 ? 1 : -1;
+        const lx = isColorTrussN && isDense ? px : px + nx * labelSign * (isDense ? 13 : 16);
         const ly =
           isColorTrussN && isDense
             ? py + 4
-            : py + (isDense ? ny * labelSign * 13 + 4 : offset >= 0 ? 18 : -10);
+            : py + ny * labelSign * (isDense ? 13 : 16) + (Math.abs(ny) < 0.2 ? 4 : ny * labelSign > 0 ? 6 : -2);
 
         if (isDense) {
           const tooClose = placedLabels.some((p) => Math.hypot(p.x - lx, p.y - ly) < 38);
@@ -548,13 +549,24 @@ export async function renderReportDiagramPng(
         ctx.fillStyle = '#059669';
         ctx.lineWidth = 2.5;
         ctx.beginPath();
-        ctx.moveTo(sx, sy + 46 + ryOffset);
-        ctx.lineTo(sx, sy + 20);
+        if (r.Ry >= 0) {
+          ctx.moveTo(sx, sy + 46 + ryOffset);
+          ctx.lineTo(sx, sy + 20);
+        } else {
+          ctx.moveTo(sx, sy + 20);
+          ctx.lineTo(sx, sy + 46 + ryOffset);
+        }
         ctx.stroke();
         ctx.beginPath();
-        ctx.moveTo(sx, sy + 20);
-        ctx.lineTo(sx - 5, sy + 29);
-        ctx.lineTo(sx + 5, sy + 29);
+        if (r.Ry >= 0) {
+          ctx.moveTo(sx, sy + 20);
+          ctx.lineTo(sx - 5, sy + 29);
+          ctx.lineTo(sx + 5, sy + 29);
+        } else {
+          ctx.moveTo(sx, sy + 46 + ryOffset);
+          ctx.lineTo(sx - 5, sy + 37 + ryOffset);
+          ctx.lineTo(sx + 5, sy + 37 + ryOffset);
+        }
         ctx.closePath();
         ctx.fill();
         ctx.font = tightSupports ? 'bold 10px monospace' : 'bold 12px monospace';
@@ -591,6 +603,27 @@ export async function renderReportDiagramPng(
         );
       }
       if (Math.abs(r.Mz) > 1e-3) {
+        const rArc = 14;
+        const isCw = r.Mz < 0;
+        const aStart = isCw ? Math.PI * 1.15 : Math.PI * 1.85;
+        const aEnd = isCw ? Math.PI * 2.55 : Math.PI * 0.45;
+        ctx.strokeStyle = '#059669';
+        ctx.fillStyle = '#059669';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(sx, sy, rArc, aStart, aEnd, !isCw);
+        ctx.stroke();
+        const xE = sx + Math.cos(aEnd) * rArc;
+        const yE = sy + Math.sin(aEnd) * rArc;
+        const tang = isCw ? aEnd + Math.PI / 2 : aEnd - Math.PI / 2;
+        const tx = Math.cos(tang);
+        const ty = Math.sin(tang);
+        ctx.beginPath();
+        ctx.moveTo(xE, yE);
+        ctx.lineTo(xE - tx * 7 - ty * 3.5, yE - ty * 7 + tx * 3.5);
+        ctx.lineTo(xE - tx * 7 + ty * 3.5, yE - ty * 7 - tx * 3.5);
+        ctx.closePath();
+        ctx.fill();
         ctx.fillStyle = '#059669';
         ctx.font = 'bold 11px monospace';
         ctx.textAlign = 'center';
@@ -609,9 +642,9 @@ export async function renderReportDiagramPng(
         if (!n1 || !n2) continue;
         const px = toX(n1.x + l.positionRatio * (n2.x - n1.x));
         const py = toY(n1.y + l.positionRatio * (n2.y - n1.y));
-        const rad = (l.angleDeg * Math.PI) / 180;
-        const ux = Math.cos(rad);
-        const uy = Math.sin(rad); // +90 deg -> downward (+y screen)
+        const { ux: mathUx, uy: mathUy } = resolvePointLoadVector(l.magnitude, l.angleDeg ?? 90);
+        const ux = mathUx;
+        const uy = -mathUy;
         const sxStart = px - ux * 46;
         const syStart = py - uy * 46;
         const sxEnd = px - ux * 6;
@@ -781,32 +814,84 @@ export async function renderReportDiagramPng(
         const n1 = model.nodes.find((n) => n.id === m.startNodeId);
         const n2 = model.nodes.find((n) => n.id === m.endNodeId);
         if (!n1 || !n2) continue;
+        const mLen = Math.hypot(n2.x - n1.x, n2.y - n1.y) || 1;
+        const cos = (n2.x - n1.x) / mLen;
+        const sin = (n2.y - n1.y) / mLen;
+        const { dirX, dirY } = getDistributedArrowVector(l.direction, 1, cos, sin);
+        const sux = dirX;
+        const suy = -dirY;
+        const perpX = -suy;
+        const perpY = sux;
+
         const sx1 = toX(n1.x + l.startRatio * (n2.x - n1.x));
         const sy1 = toY(n1.y + l.startRatio * (n2.y - n1.y));
         const sx2 = toX(n1.x + l.endRatio * (n2.x - n1.x));
         const sy2 = toY(n1.y + l.endRatio * (n2.y - n1.y));
-        const h1 = l.startMag > 0 ? 28 : 4;
-        const h2 = l.endMag > 0 ? 28 : 4;
+
+        const maxAbsQ = Math.max(Math.abs(l.startMag), Math.abs(l.endMag), 1e-4);
+        const h1 = Math.abs(l.startMag) > 1e-4 ? Math.max(10, (Math.abs(l.startMag) / maxAbsQ) * 28) : 0;
+        const h2 = Math.abs(l.endMag) > 1e-4 ? Math.max(10, (Math.abs(l.endMag) / maxAbsQ) * 28) : 0;
+        const sgn1 = l.startMag < 0 ? -1 : 1;
+        const sgn2 = l.endMag < 0 ? -1 : 1;
+        const ox1 = sx1 - sux * sgn1 * h1;
+        const oy1 = sy1 - suy * sgn1 * h1;
+        const ox2 = sx2 - sux * sgn2 * h2;
+        const oy2 = sy2 - suy * sgn2 * h2;
+
         ctx.fillStyle = 'rgba(217, 119, 6, 0.16)';
         ctx.strokeStyle = '#D97706';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.moveTo(sx1, sy1);
-        ctx.lineTo(sx1, sy1 - h1);
-        ctx.lineTo(sx2, sy2 - h2);
+        ctx.lineTo(ox1, oy1);
+        ctx.lineTo(ox2, oy2);
         ctx.lineTo(sx2, sy2);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
+
+        const arrowCount = 6;
+        ctx.fillStyle = '#D97706';
+        for (let ai = 0; ai < arrowCount; ai++) {
+          const t = ai / (arrowCount - 1);
+          const qt = l.startMag + t * (l.endMag - l.startMag);
+          if (Math.abs(qt) <= 1e-4) continue;
+          const sgn = qt < 0 ? -1 : 1;
+          const ah = Math.max(10, (Math.abs(qt) / maxAbsQ) * 28);
+          const ax = sx1 + t * (sx2 - sx1);
+          const ay = sy1 + t * (sy2 - sy1);
+          const dxA = sux * sgn;
+          const dyA = suy * sgn;
+          const tailX = ax - dxA * ah;
+          const tailY = ay - dyA * ah;
+          const tipX = ax - dxA * 2;
+          const tipY = ay - dyA * 2;
+          ctx.beginPath();
+          ctx.moveTo(tailX, tailY);
+          ctx.lineTo(tipX, tipY);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(tipX, tipY);
+          ctx.lineTo(tipX - dxA * 6 + perpX * 3, tipY - dyA * 6 + perpY * 3);
+          ctx.lineTo(tipX - dxA * 6 - perpX * 3, tipY - dyA * 6 - perpY * 3);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        const midSign = l.startMag + l.endMag < 0 ? -1 : 1;
+        const outX = -sux * midSign;
+        const outY = -suy * midSign;
+        const lblX = (ox1 + ox2) / 2 + outX * 10;
+        const lblY = (oy1 + oy2) / 2 + outY * 10 + (Math.abs(outY) < 0.35 ? 4 : outY > 0 ? 12 : -4);
         ctx.fillStyle = '#B45309';
         ctx.font = 'bold 12px monospace';
-        ctx.textAlign = 'center';
+        ctx.textAlign = Math.abs(outX) > 0.55 ? (outX > 0 ? 'left' : 'right') : 'center';
         ctx.fillText(
-          l.startMag === l.endMag
-            ? `q = ${l.startMag} kN/m`
-            : `q = ${l.startMag}..${l.endMag} kN/m`,
-          (sx1 + sx2) / 2,
-          Math.min(sy1 - h1, sy2 - h2) - 8
+          Math.abs(l.startMag - l.endMag) < 1e-4
+            ? `q = ${Math.abs(l.startMag)} kN/m`
+            : `q = ${Math.abs(l.startMag)}..${Math.abs(l.endMag)} kN/m`,
+          lblX,
+          lblY
         );
       }
     }

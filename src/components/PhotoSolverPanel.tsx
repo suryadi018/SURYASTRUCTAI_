@@ -12,12 +12,15 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type {
+  DistributedLoad,
+  PointLoad,
   StructuralLoad,
   StructuralMember,
   StructuralModel,
   StructuralNode,
   SupportType,
 } from '../engine/types';
+import { formatDistributedDirectionLabel } from '../engine/loadVectors';
 import { SAMPLE_MODELS } from '../engine/presets';
 
 interface PhotoSolverPanelProps {
@@ -301,6 +304,9 @@ export function PhotoSolverPanel({
           positionRatio: Number(p.positionRatio ?? 0.5),
           magnitude: Number(p.magnitude ?? 0),
           angleDeg: Number(p.angleDeg ?? 90),
+          direction: (['down', 'up', 'left', 'right', 'angled'].includes(String(p.direction || ''))
+            ? String(p.direction)
+            : undefined) as PointLoad['direction'],
           label: String(p.label || `P = ${p.magnitude} kN`),
         })),
         ...(data.distributedLoads || []).map((d: Record<string, unknown>, i: number) => ({
@@ -311,6 +317,9 @@ export function PhotoSolverPanel({
           endRatio: Number(d.endRatio ?? 1),
           startMag: Number(d.startMag ?? 0),
           endMag: Number(d.endMag ?? d.startMag ?? 0),
+          direction: (['down', 'up', 'left', 'right', 'local_perp'].includes(String(d.direction || ''))
+            ? String(d.direction)
+            : 'down') as DistributedLoad['direction'],
           label: String(d.label || `q = ${d.startMag} kN/m`),
         })),
         ...(data.momentLoads || []).map((m: Record<string, unknown>, i: number) => ({
@@ -868,7 +877,7 @@ export function PhotoSolverPanel({
                             </span>
                             <span className="font-mono text-slate-700 dark:text-slate-200">
                               q = {load.startMag} → {load.endMag} kN/m · x = {xStart.toFixed(2)}–
-                              {xEnd.toFixed(2)} m
+                              {xEnd.toFixed(2)} m · {formatDistributedDirectionLabel(load.direction)}
                             </span>
                           </div>
                         );

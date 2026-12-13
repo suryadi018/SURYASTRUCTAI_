@@ -1,4 +1,5 @@
 import type { AnalysisResult, SectionCutResult, StructuralModel } from './types';
+import { resolveDistributedLoadVector, resolvePointLoadVector } from './loadVectors';
 
 export function computeSectionCut(
   model: StructuralModel,
@@ -11,6 +12,8 @@ export function computeSectionCut(
   if (!diagram || !member || diagram.samples.length === 0) return null;
 
   const L = diagram.length;
+  const memberCos = (diagram.x2 - diagram.x1) / (L || 1);
+  const memberSin = (diagram.y2 - diagram.y1) / (L || 1);
   const clampedS = Math.max(0, Math.min(L, cutS));
 
   // Find closest samples immediately before/after clampedS (handles jump discontinuities cleanly)
@@ -55,14 +58,14 @@ export function computeSectionCut(
   const endReaction = result.reactions.find((r) => r.nodeId === member.endNodeId);
 
   if (startReaction) {
-    if (Math.abs(startReaction.Ry) > 1e-4) {
+    if (Math.abs(startReaction.Rx) > 1e-4 || Math.abs(startReaction.Ry) > 1e-4) {
       leftForces.push({
-        label: `R_${startReaction.label}y`,
+        label: `R_${startReaction.label} (${startReaction.Rx.toFixed(1)}, ${startReaction.Ry.toFixed(1)} kN)`,
         fx: startReaction.Rx,
         fy: startReaction.Ry,
         x: 0,
         type: 'reaction',
-        value: startReaction.Ry,
+        value: Math.abs(startReaction.Ry) > 1e-4 ? startReaction.Ry : startReaction.Rx,
       });
     }
     if (Math.abs(startReaction.Mz) > 1e-4) {
@@ -78,14 +81,14 @@ export function computeSectionCut(
   }
 
   if (endReaction) {
-    if (Math.abs(endReaction.Ry) > 1e-4) {
+    if (Math.abs(endReaction.Rx) > 1e-4 || Math.abs(endReaction.Ry) > 1e-4) {
       rightForces.push({
-        label: `R_${endReaction.label}y`,
+        label: `R_${endReaction.label} (${endReaction.Rx.toFixed(1)}, ${endReaction.Ry.toFixed(1)} kN)`,
         fx: endReaction.Rx,
         fy: endReaction.Ry,
         x: L,
         type: 'reaction',
-        value: endReaction.Ry,
+        value: Math.abs(endReaction.Ry) > 1e-4 ? endReaction.Ry : endReaction.Rx,
       });
     }
     if (Math.abs(endReaction.Mz) > 1e-4) {
@@ -103,9 +106,7 @@ export function computeSectionCut(
   for (const l of model.loads) {
     if (l.type === 'point' && l.memberId === member.id) {
       const pos = l.positionRatio * L;
-      const rad = (l.angleDeg * Math.PI) / 180;
-      const fx = l.magnitude * Math.cos(rad);
-      const fy = -l.magnitude * Math.sin(rad);
+      const { fx, fy } = resolvePointLoadVector(l.magnitude, l.angleDeg);
       const entry = {
         label: l.label || `P (${l.magnitude} kN)`,
         fx,
@@ -117,16 +118,22 @@ export function computeSectionCut(
       if (pos <= clampedS + 1e-4) leftForces.push(entry);
       else rightForces.push(entry);
     } else if (l.type === 'distributed' && l.memberId === member.id) {
-      const s1 = Math.min(l.startRatio, l.endRatio) * L;
-      const s2 = Math.max(l.startRatio, l.endRatio) * L;
+      const rs = Math.min(l.startRatio, l.endRatio);
+      const re = Math.max(l.startRatio, l.endRatio);
+      const s1 = rs * L;
+      const s2 = re * L;
+      const qS = l.startRatio <= l.endRatio ? l.startMag : l.endMag;
+      const qE = l.startRatio <= l.endRatio ? l.endMag : l.startMag;
+      const span = Math.max(1e-6, s2 - s1);
+      const qAt = (s: number) => qS + ((qE - qS) * (s - s1)) / span;
       if (s1 < clampedS) {
         const subEnd = Math.min(s2, clampedS);
-        const avgQ = 0.5 * (l.startMag + l.endMag);
-        const wLeft = avgQ * (subEnd - s1);
+        const wLeft = 0.5 * (qAt(s1) + qAt(subEnd)) * (subEnd - s1);
+        const { qx, qy } = resolveDistributedLoadVector(l.direction, wLeft, memberCos, memberSin);
         leftForces.push({
           label: `q_kiri (${wLeft.toFixed(2)} kN)`,
-          fx: 0,
-          fy: -wLeft,
+          fx: qx,
+          fy: qy,
           x: 0.5 * (s1 + subEnd),
           type: 'distributed',
           value: wLeft,
@@ -134,12 +141,12 @@ export function computeSectionCut(
       }
       if (s2 > clampedS) {
         const subStart = Math.max(s1, clampedS);
-        const avgQ = 0.5 * (l.startMag + l.endMag);
-        const wRight = avgQ * (s2 - subStart);
+        const wRight = 0.5 * (qAt(subStart) + qAt(s2)) * (s2 - subStart);
+        const { qx, qy } = resolveDistributedLoadVector(l.direction, wRight, memberCos, memberSin);
         rightForces.push({
           label: `q_kanan (${wRight.toFixed(2)} kN)`,
-          fx: 0,
-          fy: -wRight,
+          fx: qx,
+          fy: qy,
           x: 0.5 * (subStart + s2),
           type: 'distributed',
           value: wRight,

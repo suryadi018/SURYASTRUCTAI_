@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Calculator, ArrowRightLeft, Play, Sparkles, RotateCcw } from 'lucide-react';
 import type {
   AnalysisResult,
+  DistributedLoad,
   StructuralLoad,
   StructuralModel,
   StructuralNode,
@@ -56,6 +57,7 @@ interface SingleBeamDraft {
   udlEnd: number;
   udlStartRatio: number;
   udlEndRatio: number;
+  udlDirection: NonNullable<DistributedLoad['direction']>;
   momentLoad: number;
   momentRatio: number;
   matIdx: number; // -1 means custom material from active model
@@ -102,6 +104,7 @@ function extractSingleBeamDraft(model: StructuralModel): SingleBeamDraft {
     udlEnd: firstD ? roundClean(firstD.endMag, 3) : 0,
     udlStartRatio: firstD ? firstD.startRatio : 0,
     udlEndRatio: firstD ? firstD.endRatio : 1,
+    udlDirection: firstD?.direction ?? 'down',
     momentLoad: firstM ? roundClean(firstM.magnitude, 3) : 0,
     momentRatio: firstM ? roundClean(firstM.positionRatio, 4) : 0.5,
     matIdx,
@@ -217,6 +220,7 @@ export function CalculatorPanel({
         endRatio: beamDraft.udlEndRatio,
         startMag: beamDraft.udlStart,
         endMag: beamDraft.udlEnd,
+        direction: beamDraft.udlDirection,
         label:
           beamDraft.udlStart === beamDraft.udlEnd
             ? `q = ${beamDraft.udlStart} kN/m`
@@ -313,6 +317,7 @@ export function CalculatorPanel({
       udlEnd: 10,
       udlStartRatio: 0,
       udlEndRatio: 1,
+      udlDirection: 'down',
       momentLoad: 0,
       momentRatio: 0.5,
       matIdx: 0,
@@ -519,6 +524,40 @@ export function CalculatorPanel({
                     }
                     className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#070B14] px-3 py-2 font-mono"
                   />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-600 dark:text-slate-400">Arah Beban P</span>
+                  <select
+                    value={beamDraft.pointAngleDeg}
+                    onChange={(e) =>
+                      setBeamDraft((prev) => ({ ...prev, pointAngleDeg: Number(e.target.value) }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#070B14] px-2.5 py-2"
+                  >
+                    <option value={90}>↓ Bawah (90°)</option>
+                    <option value={-90}>↑ Atas (-90°)</option>
+                    <option value={0}>→ Kanan (0°)</option>
+                    <option value={180}>← Kiri (180°)</option>
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-600 dark:text-slate-400">Arah Beban q</span>
+                  <select
+                    value={beamDraft.udlDirection}
+                    onChange={(e) =>
+                      setBeamDraft((prev) => ({
+                        ...prev,
+                        udlDirection: e.target.value as NonNullable<DistributedLoad['direction']>,
+                      }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#070B14] px-2.5 py-2"
+                  >
+                    <option value="down">↓ Ke Bawah (-Y)</option>
+                    <option value="up">↑ Ke Atas (+Y)</option>
+                    <option value="left">← Ke Kiri (-X)</option>
+                    <option value="right">→ Ke Kanan (+X)</option>
+                  </select>
                 </label>
 
                 {(beamDraft.momentLoad !== 0 || mode === 'manual_single') && (
@@ -738,10 +777,10 @@ export function CalculatorPanel({
                             key={load.id}
                             className="grid grid-cols-12 gap-1.5 items-center text-[11px] p-1.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#070B14]"
                           >
-                            <span className="col-span-4 font-mono text-rose-500 truncate">
+                            <span className="col-span-3 font-mono text-rose-500 truncate">
                               P ({load.memberId})
                             </span>
-                            <label className="col-span-4 flex items-center gap-1">
+                            <label className="col-span-3 flex items-center gap-1">
                               <span className="text-slate-400">kN</span>
                               <input
                                 type="number"
@@ -757,10 +796,30 @@ export function CalculatorPanel({
                                     ),
                                   }));
                                 }}
-                                className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0C1322] px-1.5 py-0.5 font-mono"
+                                className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0C1322] px-1 py-0.5 font-mono"
                               />
                             </label>
-                            <label className="col-span-4 flex items-center gap-1">
+                            <label className="col-span-3 flex items-center gap-1">
+                              <span className="text-slate-400">°</span>
+                              <input
+                                type="number"
+                                step={15}
+                                value={load.angleDeg}
+                                onChange={(e) => {
+                                  const angleDeg = Number(e.target.value);
+                                  setComplexDraft((prev) => ({
+                                    ...prev,
+                                    loads: prev.loads.map((l, i) =>
+                                      i === idx && l.type === 'point'
+                                        ? { ...l, angleDeg, direction: undefined }
+                                        : l
+                                    ),
+                                  }));
+                                }}
+                                className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0C1322] px-1 py-0.5 font-mono"
+                              />
+                            </label>
+                            <label className="col-span-3 flex items-center gap-1">
                               <span className="text-slate-400">r</span>
                               <input
                                 type="number"
@@ -777,7 +836,7 @@ export function CalculatorPanel({
                                     ),
                                   }));
                                 }}
-                                className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0C1322] px-1.5 py-0.5 font-mono"
+                                className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0C1322] px-1 py-0.5 font-mono"
                               />
                             </label>
                           </div>
@@ -789,10 +848,10 @@ export function CalculatorPanel({
                             key={load.id}
                             className="grid grid-cols-12 gap-1.5 items-center text-[11px] p-1.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#070B14]"
                           >
-                            <span className="col-span-4 font-mono text-amber-500 truncate">
+                            <span className="col-span-3 font-mono text-amber-500 truncate">
                               q ({load.memberId})
                             </span>
-                            <label className="col-span-4 flex items-center gap-1">
+                            <label className="col-span-3 flex items-center gap-1">
                               <span className="text-slate-400">q1</span>
                               <input
                                 type="number"
@@ -806,10 +865,10 @@ export function CalculatorPanel({
                                     ),
                                   }));
                                 }}
-                                className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0C1322] px-1.5 py-0.5 font-mono"
+                                className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0C1322] px-1 py-0.5 font-mono"
                               />
                             </label>
-                            <label className="col-span-4 flex items-center gap-1">
+                            <label className="col-span-3 flex items-center gap-1">
                               <span className="text-slate-400">q2</span>
                               <input
                                 type="number"
@@ -823,9 +882,29 @@ export function CalculatorPanel({
                                     ),
                                   }));
                                 }}
-                                className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0C1322] px-1.5 py-0.5 font-mono"
+                                className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0C1322] px-1 py-0.5 font-mono"
                               />
                             </label>
+                            <select
+                              aria-label={`Arah beban merata ${load.memberId}`}
+                              value={load.direction ?? 'down'}
+                              onChange={(e) => {
+                                const direction = e.target.value as NonNullable<DistributedLoad['direction']>;
+                                setComplexDraft((prev) => ({
+                                  ...prev,
+                                  loads: prev.loads.map((l, i) =>
+                                    i === idx && l.type === 'distributed' ? { ...l, direction } : l
+                                  ),
+                                }));
+                              }}
+                              className="col-span-3 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0C1322] px-1 py-0.5 font-mono"
+                            >
+                              <option value="down">↓</option>
+                              <option value="up">↑</option>
+                              <option value="left">←</option>
+                              <option value="right">→</option>
+                              <option value="local_perp">⊥</option>
+                            </select>
                           </div>
                         );
                       }

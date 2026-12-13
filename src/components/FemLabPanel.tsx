@@ -551,9 +551,9 @@ export function FemLabPanel({
                 const dx = md.x2 - md.x1;
                 const dy = md.y2 - md.y1;
                 const L = Math.hypot(dx, dy) || 1;
-                const nx = -dy / L;
-                const ny = dx / L;
-                const signDir = contourField === 'moment' ? 1 : -1;
+                const mathSignDir = contourField === 'moment' ? -1 : 1;
+                const nx = (-dy / L) * mathSignDir;
+                const ny = -(dx / L) * mathSignDir;
                 const ampPx = isHorizontal ? 62 : isDense ? Math.min(14, Math.max(7, scale * 0.28)) : 28;
                 const envColor =
                   contourField === 'moment'
@@ -569,7 +569,7 @@ export function FemLabPanel({
                       : contourField === 'shear'
                         ? s.Q
                         : s.N;
-                  const off = ((val * animFactor) / maxMetric) * ampPx * signDir;
+                  const off = ((val * animFactor) / maxMetric) * ampPx;
                   return {
                     px: toX(s.x) + nx * off,
                     py: toY(s.y) + ny * off,

@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RotateCcw } from 'lucide-react';
 import type { AnalysisResult, StructuralModel } from '../engine/types';
+import { getDistributedArrowVector, resolvePointLoadVector } from '../engine/loadVectors';
 
 export type ThreeContourField = 'stress' | 'displacement' | 'moment' | 'shear' | 'axial';
 
@@ -591,15 +592,21 @@ export function ThreeStructuralViewer({
           emissiveIntensity: 0.7,
         });
 
-        const addMoment3D = (mx: number, my: number, mag: number) => {
+        const addMoment3D = (
+          mx: number,
+          my: number,
+          mag: number,
+          hexColor = 0x8b5cf6,
+          emissiveColor = 0x7c3aed
+        ) => {
           const isCw = mag < 0;
           const arcRadius = 0.34 * sizeScale * Math.max(0.35, anim);
           const tubeRadius = 0.028 * sizeScale;
           const arcSpan = Math.PI * 1.45;
           const torusGeo = new THREE.TorusGeometry(arcRadius, tubeRadius, 12, 28, arcSpan);
           const momentMat = new THREE.MeshStandardMaterial({
-            color: 0x8b5cf6,
-            emissive: 0x7c3aed,
+            color: hexColor,
+            emissive: emissiveColor,
             emissiveIntensity: 0.38,
             metalness: 0.25,
             roughness: 0.35,
@@ -653,9 +660,7 @@ export function ThreeStructuralViewer({
             if (!n1 || !n2) continue;
             const px = n1.x + l.positionRatio * (n2.x - n1.x) - cx;
             const py = n1.y + l.positionRatio * (n2.y - n1.y) - cy;
-            const rad = ((l.angleDeg ?? 90) * Math.PI) / 180;
-            const fx = Math.cos(rad);
-            const fy = -Math.sin(rad);
+            const { ux: fx, uy: fy } = resolvePointLoadVector(l.magnitude, l.angleDeg ?? 90);
             const len = (0.72 + Math.min(0.6, Math.abs(l.magnitude) * 0.01)) * sizeScale * anim;
             const gap = 0.15 * sizeScale;
             addArrow3D(px - fx * (len + gap), py - fy * (len + gap), 0, fx, fy, len, 0xef4444, sr, hr, hl);
@@ -746,21 +751,26 @@ export function ThreeStructuralViewer({
             const n1 = curModel.nodes.find((n) => n.id === m.startNodeId);
             const n2 = curModel.nodes.find((n) => n.id === m.endNodeId);
             if (!n1 || !n2) continue;
+            const mLen = Math.hypot(n2.x - n1.x, n2.y - n1.y) || 1;
+            const cos = (n2.x - n1.x) / mLen;
+            const sin = (n2.y - n1.y) / mLen;
+            const gap = 0.14 * sizeScale;
             const count = 7;
             for (let ai = 0; ai < count; ai++) {
               const t = ai / (count - 1);
               const r = l.startRatio + t * (l.endRatio - l.startRatio);
               const qVal = l.startMag + t * (l.endMag - l.startMag);
               if (Math.abs(qVal) < 1e-4) continue;
+              const { dirX, dirY } = getDistributedArrowVector(l.direction, qVal, cos, sin);
               const ax = n1.x + r * (n2.x - n1.x) - cx;
               const ay = n1.y + r * (n2.y - n1.y) - cy;
               const len = Math.max(0.2, (0.35 + Math.min(0.65, Math.abs(qVal) * 0.03)) * sizeScale * anim);
               addArrow3D(
-                ax,
-                ay + len + 0.15 * sizeScale,
+                ax - dirX * (len + gap),
+                ay - dirY * (len + gap),
                 0,
-                0,
-                -1,
+                dirX,
+                dirY,
                 len,
                 0xf59e0b,
                 0.022 * sizeScale,
@@ -768,6 +778,11 @@ export function ThreeStructuralViewer({
                 0.15 * sizeScale
               );
             }
+          }
+        }
+        for (const rx of curRes.reactions) {
+          if (Math.abs(rx.Mz) > 0.05) {
+            addMoment3D(rx.x - cx, rx.y - cy, rx.Mz, 0x10b981, 0x059669);
           }
         }
       }

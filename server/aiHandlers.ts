@@ -1,6 +1,13 @@
 import { solveStructure } from '../src/engine/solver.ts';
+import {
+  angleDegFromDirection,
+  getDistributedArrowVector,
+  resolvePointLoadVector,
+} from '../src/engine/loadVectors.ts';
 import { renderWireframePngBase64 } from '../src/utils/wireframePng.ts';
 import type {
+  DistributedLoad,
+  PointLoad,
   StructuralLoad,
   StructuralMember,
   StructuralModel,
@@ -427,17 +434,24 @@ CRITICAL RULES:
         - If a concentrated moment arc acts directly ON a joint, set "mz" (negative for clockwise, positive for counter-clockwise).
      b) MEMBER POINT LOADS -> "pointLoads":
         - Check EVERY vertical column, horizontal beam, and inclined rafter along its span/height!
-        - "positionRatio": 0.0 (startNode) to 1.0 (endNode) — e.g. mid-height = 0.5.
-        - "angleDeg" convention (global direction force pushes toward):
-          * 0 = RIGHTWARD horizontal force (→), e.g. 30 kN horizontal arrow pointing right on column AB -> angleDeg: 0
-          * 90 = DOWNWARD vertical force (↓)
-          * 180 = LEFTWARD horizontal force (←)
-          * -90 or 270 = UPWARD vertical force (↑)
+        - "positionRatio": 0.0 (startNode) to 1.0 (endNode) — measure STRICTLY from startNode toward endNode (e.g. mid-span = 0.5). For horizontal/inclined beams, prefer left-to-right node ordering (startNode.x <= endNode.x).
+        - ALWAYS extract a POSITIVE "magnitude" (> 0) AND BOTH explicit "direction" AND "angleDeg" matching the arrow head direction in the drawing:
+          * "right" (angleDeg: 0): horizontal arrow pointing RIGHT (→), e.g. 30 kN horizontal arrow pointing right onto a vertical column -> direction: "right", angleDeg: 0 (NEVER put 90!)
+          * "down" (angleDeg: 90): vertical arrow pointing DOWN (↓), e.g. 50 kN pointing down at C -> direction: "down", angleDeg: 90
+          * "left" (angleDeg: 180): horizontal arrow pointing LEFT (←)
+          * "up" (angleDeg: -90): vertical arrow pointing UP (↑), e.g. 50 kN pushing UPWARD at D -> direction: "up", angleDeg: -90 (NEVER confuse upward ↑ with downward ↓!)
+          * "angled": inclined/oblique arrow where cos(angleDeg) is X direction and -sin(angleDeg) is Y direction.
      c) CONCENTRATED MOMENTS ON MEMBERS -> "momentLoads":
         - Look carefully for ANY curved circular/C-shaped arrow labeled in kN·m or kNm on vertical columns, beams, or overhangs (e.g. "60 kN·m" clockwise arc at mid-height of column DE)!
         - Extract EVERY curved moment arrow with "positionRatio" (0..1) and "magnitude": NEGATIVE (e.g. -60) for CLOCKWISE (↻ / searah jarum jam), POSITIVE (e.g. +60) for COUNTER-CLOCKWISE (↺ / berlawanan jarum jam)!
      d) DISTRIBUTED LOADS -> "distributedLoads":
-        - Uniform rectangular, triangular, or trapezoidal load arrow banks (e.g. q = 40 kN/m on cantilever W-A): startRatio..endRatio (0..1), startMag & endMag in kN/m (+ downward).
+        - Uniform rectangular, triangular, or trapezoidal load arrow banks (e.g. q = 40 kN/m on cantilever W-A, or 10 kN/m ← horizontal wind load on column E-F):
+        - "startRatio".."endRatio" (0..1 from startNode to endNode), POSITIVE "startMag" & "endMag" in kN/m, AND explicit "direction":
+          * "down": arrows point VERTICALLY DOWNWARD (↓) — use this for gravity loads on horizontal OR inclined beams/rafters (e.g. 20 kN/m ↓ on sloped beam AB)!
+          * "up": arrows point VERTICALLY UPWARD (↑)
+          * "left": arrows point HORIZONTALLY LEFTWARD (←) — e.g. 10 kN/m ← pushing leftward on the right face of vertical column EF -> direction: "left", startMag: 10, endMag: 10!
+          * "right": arrows point HORIZONTALLY RIGHTWARD (→) — e.g. wind load pushing rightward on the left face of a vertical column -> direction: "right"
+          * "local_perp": ONLY if arrows are drawn explicitly perpendicular to an inclined member instead of vertical/horizontal.
    - Set "memberType": "truss" on unloaded pin-jointed axial truss bars, and "beam" or "column" on members carrying transverse bending loads, UDLs, cantilevers, or concentrated moments!
    - STRICT RULE: NEVER emit any load with 0 magnitude (do NOT add dummy pointLoads with magnitude=0 or nodalLoads with fx=0, fy=0, mz=0). Do NOT place external loads at ground supports unless an external load arrow explicitly points directly at the support symbol.
 10. Provide reasonable structural steel/concrete E (GPa), A (cm^2), I (cm^4), h (mm) if not specified, and state that assumption in Indonesian in "assumptions".`;
@@ -494,9 +508,10 @@ CRITICAL RULES:
               positionRatio: { type: SchemaType.NUMBER },
               magnitude: { type: SchemaType.NUMBER },
               angleDeg: { type: SchemaType.NUMBER },
+              direction: { type: SchemaType.STRING },
               label: { type: SchemaType.STRING },
             },
-            required: ['id', 'memberId', 'positionRatio', 'magnitude', 'angleDeg'],
+            required: ['id', 'memberId', 'positionRatio', 'magnitude', 'angleDeg', 'direction'],
           },
         },
         distributedLoads: {
@@ -510,9 +525,10 @@ CRITICAL RULES:
               endRatio: { type: SchemaType.NUMBER },
               startMag: { type: SchemaType.NUMBER },
               endMag: { type: SchemaType.NUMBER },
+              direction: { type: SchemaType.STRING },
               label: { type: SchemaType.STRING },
             },
-            required: ['id', 'memberId', 'startRatio', 'endRatio', 'startMag', 'endMag'],
+            required: ['id', 'memberId', 'startRatio', 'endRatio', 'startMag', 'endMag', 'direction'],
           },
         },
         momentLoads: {
@@ -691,9 +707,33 @@ CRITICAL RULES:
       const cleanPointLoads = (Array.isArray(rawParsed.pointLoads) ? rawParsed.pointLoads : [])
         .map((l: Record<string, unknown>) => {
           const resolved = resolveMember(String(l.memberId || ''));
-          const mag = Number(l.magnitude) || 0;
-          if (!resolved || Math.abs(mag) <= 1e-4) return null;
-          return { ...l, memberId: resolved.id, magnitude: mag };
+          const rawMag = Number(l.magnitude) || 0;
+          if (!resolved || Math.abs(rawMag) <= 1e-4) return null;
+          const rawDir = String(l.direction || '').toLowerCase();
+          const dirEnum: PointLoad['direction'] = ['down', 'up', 'left', 'right', 'angled'].includes(rawDir)
+            ? (rawDir as PointLoad['direction'])
+            : undefined;
+          const dirAngle = angleDegFromDirection(dirEnum);
+          let angleDeg = dirAngle !== null ? dirAngle : Number(l.angleDeg ?? 90);
+          let mag = rawMag;
+          let finalDir: PointLoad['direction'] = dirEnum;
+          if (mag < 0) {
+            mag = Math.abs(mag);
+            angleDeg = ((angleDeg + 180 + 540) % 360) - 180;
+            if (dirEnum === 'down') finalDir = 'up';
+            else if (dirEnum === 'up') finalDir = 'down';
+            else if (dirEnum === 'left') finalDir = 'right';
+            else if (dirEnum === 'right') finalDir = 'left';
+          }
+          const posRatio = Math.max(0, Math.min(1, Number(l.positionRatio ?? 0.5) || 0.5));
+          return {
+            ...l,
+            memberId: resolved.id,
+            positionRatio: posRatio,
+            magnitude: mag,
+            angleDeg,
+            direction: finalDir,
+          };
         })
         .filter((l): l is NonNullable<typeof l> => l !== null);
 
@@ -702,10 +742,38 @@ CRITICAL RULES:
       )
         .map((l: Record<string, unknown>) => {
           const resolved = resolveMember(String(l.memberId || ''));
-          const sMag = Number(l.startMag) || 0;
-          const eMag = Number(l.endMag ?? l.startMag) || 0;
+          let sMag = Number(l.startMag) || 0;
+          let eMag = Number(l.endMag ?? l.startMag) || 0;
           if (!resolved || (Math.abs(sMag) <= 1e-4 && Math.abs(eMag) <= 1e-4)) return null;
-          return { ...l, memberId: resolved.id, startMag: sMag, endMag: eMag };
+          const rawDir = String(l.direction || 'down').toLowerCase();
+          let direction: NonNullable<DistributedLoad['direction']> = [
+            'down',
+            'up',
+            'left',
+            'right',
+            'local_perp',
+          ].includes(rawDir)
+            ? (rawDir as NonNullable<DistributedLoad['direction']>)
+            : 'down';
+          if (sMag <= 0 && eMag <= 0 && (sMag < 0 || eMag < 0)) {
+            sMag = Math.abs(sMag);
+            eMag = Math.abs(eMag);
+            if (direction === 'down') direction = 'up';
+            else if (direction === 'up') direction = 'down';
+            else if (direction === 'left') direction = 'right';
+            else if (direction === 'right') direction = 'left';
+          }
+          const startRatio = Math.max(0, Math.min(1, Number(l.startRatio ?? 0)));
+          const endRatio = Math.max(0, Math.min(1, Number(l.endRatio ?? 1)));
+          return {
+            ...l,
+            memberId: resolved.id,
+            startRatio,
+            endRatio,
+            startMag: sMag,
+            endMag: eMag,
+            direction,
+          };
         })
         .filter((l): l is NonNullable<typeof l> => l !== null);
 
@@ -791,6 +859,7 @@ CRITICAL RULES:
           positionRatio: Number(l.positionRatio) || 0.5,
           magnitude: Number(l.magnitude) || 0,
           angleDeg: Number(l.angleDeg ?? 90),
+          direction: (l.direction as PointLoad['direction']) || undefined,
           label: l.label ? String(l.label) : undefined,
         })),
         ...clean.cleanDistLoads.map((l: Record<string, unknown>, i: number) => ({
@@ -801,6 +870,7 @@ CRITICAL RULES:
           endRatio: Number(l.endRatio ?? 1),
           startMag: Number(l.startMag) || 0,
           endMag: Number(l.endMag) || 0,
+          direction: (l.direction as DistributedLoad['direction']) || 'down',
           label: l.label ? String(l.label) : undefined,
         })),
         ...clean.cleanMomentLoads.map((l: Record<string, unknown>, i: number) => ({
@@ -1213,13 +1283,13 @@ CRITICAL RULES:
           if (!n1 || !n2) return null;
           const r = Number(l.positionRatio ?? 0.5);
           const mag = Number(l.magnitude) || 0;
-          const rad = (Number(l.angleDeg ?? 90) * Math.PI) / 180;
+          const { fx, fy } = resolvePointLoadVector(mag, Number(l.angleDeg ?? 90));
           return {
             kind: 'point' as const,
             x: n1.x + r * (n2.x - n1.x),
             y: n1.y + r * (n2.y - n1.y),
-            fx: Math.cos(rad) * mag,
-            fy: -Math.sin(rad) * mag,
+            fx,
+            fy,
           };
         }),
         ...clean.cleanDistLoads.map((l: Record<string, unknown>) => {
@@ -1227,15 +1297,25 @@ CRITICAL RULES:
           const n1 = m ? nodeMap.get(m.startNodeId) : undefined;
           const n2 = m ? nodeMap.get(m.endNodeId) : undefined;
           if (!n1 || !n2) return null;
+          const mLen = Math.hypot(n2.x - n1.x, n2.y - n1.y) || 1;
+          const cos = (n2.x - n1.x) / mLen;
+          const sin = (n2.y - n1.y) / mLen;
           const r1 = Number(l.startRatio ?? 0);
           const r2 = Number(l.endRatio ?? 1);
+          const sMag = Number(l.startMag ?? 0);
+          const eMag = Number(l.endMag ?? sMag);
+          const dir = (l.direction as DistributedLoad['direction']) || 'down';
+          const { dirX, dirY } = getDistributedArrowVector(dir, 1, cos, sin);
           return {
             kind: 'distributed' as const,
             x: n1.x + r1 * (n2.x - n1.x),
             y: n1.y + r1 * (n2.y - n1.y),
             x2: n1.x + r2 * (n2.x - n1.x),
             y2: n1.y + r2 * (n2.y - n1.y),
-            mag: Number(l.startMag ?? l.endMag ?? 0),
+            dirX,
+            dirY,
+            mag: sMag,
+            mag2: eMag,
           };
         }),
         ...clean.cleanMomentLoads.map((l: Record<string, unknown>) => {
@@ -1328,7 +1408,8 @@ ${issueSummary.length > 0 ? `Detected engineering/geometry warnings to check:\n$
    Compare EVERY load in Image 1 against the red/amber/purple load markings in Image 2 AND the previous load arrays below (DO NOT drop valid loads like UDL q or moment M when adding missing loads!):
    - TOP CHORD & CANTILEVER LOADS: Are ALL downward/angled arrows at top joints (e.g. 50 kN at C, 20 kN at D) and ALL distributed loads (q kN/m rectangular/triangular arrow banks, e.g. 40 kN/m on W-A) present in "nodalLoads" / "distributedLoads"?
    - BOTTOM CHORD HANGING/POINTING LOADS: Look BELOW the bottom chord joints! Are ANY downward arrows pulling below bottom joints (e.g. 25 kN ↓ below node F) missing from "nodalLoads"? ADD THEM (fy negative)!
-   - COLUMN & BEAM POINT LOADS: Check EVERY vertical column and horizontal/inclined beam for mid-span/mid-height arrows ("pointLoads" with exact angleDeg: 0=right →, 90=down ↓, 180=left ←, -90/270=up ↑).
+   - COLUMN & BEAM POINT LOADS: Check EVERY vertical column and horizontal/inclined beam for mid-span/mid-height arrows ("pointLoads" with exact direction AND angleDeg: "right"/0=→, "down"/90=↓, "left"/180=←, "up"/-90=↑). Compare EVERY red arrow direction in Image 2 against Image 1 — if a force points UP (↑), RIGHT (→), or LEFT (←) in Image 1, Image 2 MUST point that EXACT same direction!
+   - DISTRIBUTED LOAD DIRECTIONS: Check EVERY amber UDL arrow bank in Image 2 vs Image 1! Vertical downward gravity loads (even on inclined beams) MUST use direction:"down" (↓); horizontal leftward wind loads on the right face of a vertical column MUST use direction:"left" (←); horizontal rightward wind loads MUST use direction:"right" (→); upward UDLs MUST use direction:"up" (↑).
    - CONCENTRATED MOMENT ARCS (CW / CCW): Scan EVERY column (especially right-hand vertical members like D-E!), beam, and joint in Image 1 for ANY curved moment arrow labeled in kN·m or kNm (e.g. 60 kN·m clockwise ↻ on column DE)! Put it in "momentLoads" (or nodalLoads.mz) with negative magnitude (-60) for CLOCKWISE and positive for COUNTER-CLOCKWISE! Make sure any member carrying a mid-span pointLoad, distributedLoad, or momentLoad has memberType="beam" or "column" (NOT "truss").
 
 Previous nodes (${finalClean.cleanNodes.length}): ${JSON.stringify(

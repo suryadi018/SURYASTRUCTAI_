@@ -446,3 +446,141 @@ test('Hybrid cantilever + braced frame with angled column point load, nodal load
   assert.ok(m8Diag.samples.some((s) => Math.abs(s.M) > 10), 'Column DE should show non-zero moment from 60 kNm');
 });
 
+import { resolvePointLoadVector } from './loadVectors';
+
+test('Portal frame with inclined downward UDL, horizontal column UDL (left), and opposite vertical point loads solves accurately', () => {
+  const model: StructuralModel = {
+    id: 'test_portal_directional',
+    title: 'Portal Frame A-B-C-D-E-F Directional Loads',
+    course: 'Statika & Analisis Struktur',
+    structureType: 'frame',
+    materialName: 'Baja BJ-37',
+    units: { force: 'kN', length: 'm' },
+    problemText: 'Portal frame dengan beban merata vertikal di batang miring dan beban merata horizontal ke kiri di kolom',
+    meshRefinement: 10,
+    assumptions: [],
+    nodes: [
+      { id: 'nA', label: 'A', x: 0, y: 0, support: 'pin' },
+      { id: 'nB', label: 'B', x: 6, y: 8, support: 'none' },
+      { id: 'nC', label: 'C', x: 11, y: 8, support: 'none' },
+      { id: 'nD', label: 'D', x: 14, y: 8, support: 'none' },
+      { id: 'nE', label: 'E', x: 16, y: 8, support: 'none' },
+      { id: 'nF', label: 'F', x: 16, y: 4, support: 'roller' },
+    ],
+    members: [
+      { id: 'mAB', label: 'AB', startNodeId: 'nA', endNodeId: 'nB', E: 200, A: 60, I: 12000, h: 350, memberType: 'beam' },
+      { id: 'mBC', label: 'BC', startNodeId: 'nB', endNodeId: 'nC', E: 200, A: 60, I: 12000, h: 350, memberType: 'beam' },
+      { id: 'mCD', label: 'CD', startNodeId: 'nC', endNodeId: 'nD', E: 200, A: 60, I: 12000, h: 350, memberType: 'beam' },
+      { id: 'mDE', label: 'DE', startNodeId: 'nD', endNodeId: 'nE', E: 200, A: 60, I: 12000, h: 350, memberType: 'beam' },
+      { id: 'mEF', label: 'EF', startNodeId: 'nE', endNodeId: 'nF', E: 200, A: 60, I: 12000, h: 350, memberType: 'column' },
+    ],
+    loads: [
+      // Inclined AB (L = 10 m) with 20 kN/m vertical downward -> total Fy = -200 kN
+      { id: 'dlAB', type: 'distributed', memberId: 'mAB', startRatio: 0, endRatio: 1, startMag: 20, endMag: 20, direction: 'down' },
+      // Downward 50 kN at C and Upward 50 kN at D (net vertical = 0, net CCW couple = +150 kNm)
+      { id: 'plC', type: 'point', memberId: 'mBC', positionRatio: 1, magnitude: 50, angleDeg: 90, direction: 'down' },
+      { id: 'plD', type: 'point', memberId: 'mDE', positionRatio: 0, magnitude: 50, angleDeg: -90, direction: 'up' },
+      // Vertical column EF (L = 4 m) with 10 kN/m horizontal leftward -> total Fx = -40 kN
+      { id: 'dlEF', type: 'distributed', memberId: 'mEF', startRatio: 0, endRatio: 1, startMag: 10, endMag: 10, direction: 'left' },
+    ],
+  };
+
+  const res = solveStructure(model);
+  assert.equal(res.valid, true, res.error);
+  assert.equal(res.equilibriumCheck.balanced, true);
+
+  const rA = res.reactions.find((r) => r.nodeId === 'nA')!;
+  const rF = res.reactions.find((r) => r.nodeId === 'nF')!;
+  const sumRx = res.reactions.reduce((acc, r) => acc + r.Rx, 0);
+  const sumRy = res.reactions.reduce((acc, r) => acc + r.Ry, 0);
+
+  // Fx_ext = -40 kN -> RAx must be +40 kN, sumRx + (-40) ≈ 0
+  assert.ok(Math.abs(rA.Rx - 40) < 0.05, `Expected RAx ≈ +40, got ${rA.Rx}`);
+  assert.ok(Math.abs(sumRx - 40) < 0.05, `Expected sumRx ≈ +40, got ${sumRx}`);
+  assert.ok(Math.abs(rF.Rx) < 1e-4, `Expected roller RFx ≈ 0, got ${rF.Rx}`);
+
+  // Vertical reactions must sum to +200 kN (since +50 up & -50 down cancel out)
+  assert.ok(Math.abs(sumRy - 200) < 0.05, `Expected sumRy ≈ 200, got ${sumRy}`);
+
+  // Column EF must carry non-zero shear and bending moment from lateral wind load
+  const diagEF = res.memberDiagrams.find((d) => d.memberId === 'mEF')!;
+  assert.ok(diagEF.samples.some((s) => Math.abs(s.Q) > 5), 'Column EF must have non-zero shear');
+  assert.ok(diagEF.samples.some((s) => Math.abs(s.M) > 5), 'Column EF must have non-zero bending moment');
+});
+
+test('Negative point load magnitude behaves identically to opposite angleDeg and flips visual vector', () => {
+  const vecNeg = resolvePointLoadVector(-30, 90);
+  const vecUp = resolvePointLoadVector(30, -90);
+  assert.ok(Math.abs(vecNeg.fx - vecUp.fx) < 1e-9);
+  assert.ok(Math.abs(vecNeg.fy - vecUp.fy) < 1e-9);
+  assert.ok(Math.abs(vecNeg.ux - vecUp.ux) < 1e-9);
+  assert.ok(Math.abs(vecNeg.uy - 1) < 1e-9, `Expected upward visual uy=+1, got ${vecNeg.uy}`);
+
+  const buildBeam = (magnitude: number, angleDeg: number): StructuralModel => ({
+    id: `test_neg_pl_${magnitude}_${angleDeg}`,
+    title: 'Negative Point Load Parity',
+    course: 'Statika',
+    structureType: 'beam',
+    materialName: 'Steel',
+    units: { force: 'kN', length: 'm' },
+    problemText: 'Test',
+    meshRefinement: 8,
+    assumptions: [],
+    nodes: [
+      { id: 'A', label: 'A', x: 0, y: 0, support: 'pin' },
+      { id: 'B', label: 'B', x: 6, y: 0, support: 'roller' },
+    ],
+    members: [
+      { id: 'm1', label: 'AB', startNodeId: 'A', endNodeId: 'B', E: 200, A: 50, I: 10000, h: 300, memberType: 'beam' },
+    ],
+    loads: [
+      { id: 'l1', type: 'point', memberId: 'm1', positionRatio: 0.5, magnitude, angleDeg },
+    ],
+  });
+
+  const resNeg = solveStructure(buildBeam(-30, 90));
+  const resUp = solveStructure(buildBeam(30, -90));
+  assert.equal(resNeg.valid, true);
+  assert.equal(resUp.valid, true);
+  assert.equal(resNeg.equilibriumCheck.balanced, true);
+
+  const rANeg = resNeg.reactions.find((r) => r.nodeId === 'A')!;
+  const rAUp = resUp.reactions.find((r) => r.nodeId === 'A')!;
+  assert.ok(Math.abs(rANeg.Ry + 15) < 1e-4, `Expected RAy ≈ -15 (downward uplift reaction), got ${rANeg.Ry}`);
+  assert.ok(Math.abs(rANeg.Ry - rAUp.Ry) < 1e-4);
+  assert.ok(Math.abs(resNeg.extrema.minM - resUp.extrema.minM) < 1e-4);
+});
+
+test('Upward distributed load produces negative uplift reactions and hogging moment opposite to downward UDL', () => {
+  const makeUdlBeam = (direction: 'up' | 'down'): StructuralModel => ({
+    id: `test_udl_${direction}`,
+    title: `UDL ${direction}`,
+    course: 'Statika',
+    structureType: 'beam',
+    materialName: 'Steel',
+    units: { force: 'kN', length: 'm' },
+    problemText: 'Test',
+    meshRefinement: 10,
+    assumptions: [],
+    nodes: [
+      { id: 'A', label: 'A', x: 0, y: 0, support: 'pin' },
+      { id: 'B', label: 'B', x: 8, y: 0, support: 'roller' },
+    ],
+    members: [
+      { id: 'm1', label: 'AB', startNodeId: 'A', endNodeId: 'B', E: 200, A: 60, I: 15000, h: 300, memberType: 'beam' },
+    ],
+    loads: [
+      { id: 'l1', type: 'distributed', memberId: 'm1', startRatio: 0, endRatio: 1, startMag: 12, endMag: 12, direction },
+    ],
+  });
+
+  const resUp = solveStructure(makeUdlBeam('up'));
+  const resDown = solveStructure(makeUdlBeam('down'));
+  assert.equal(resUp.valid, true);
+  assert.equal(resUp.equilibriumCheck.balanced, true);
+
+  assert.ok(Math.abs(resUp.reactions[0].Ry + 48) < 1e-3, `Expected RAy=-48, got ${resUp.reactions[0].Ry}`);
+  assert.ok(Math.abs(resUp.reactions[1].Ry + 48) < 1e-3, `Expected RBy=-48, got ${resUp.reactions[1].Ry}`);
+  assert.ok(Math.abs(resUp.extrema.minM + resDown.extrema.maxM) < 1e-2, 'Upward UDL minM should mirror downward UDL maxM');
+});
+

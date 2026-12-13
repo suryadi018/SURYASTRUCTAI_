@@ -43,8 +43,9 @@ export interface PointLoad {
   type: 'point';
   memberId: string;
   positionRatio: number; // 0..1 along member
-  magnitude: number; // kN (+ downward / perpendicular or global -Y)
-  angleDeg: number; // 90 = vertical downward, 0 = horizontal +X
+  magnitude: number; // kN
+  angleDeg: number; // 90 = vertical downward (-Y), 0 = horizontal +X, 180 = horizontal -X, -90/270 = vertical upward (+Y)
+  direction?: 'down' | 'up' | 'left' | 'right' | 'angled';
   label?: string;
 }
 
@@ -54,8 +55,9 @@ export interface DistributedLoad {
   memberId: string;
   startRatio: number; // 0..1
   endRatio: number; // 0..1
-  startMag: number; // kN/m (+ downward)
-  endMag: number; // kN/m (+ downward)
+  startMag: number; // kN/m
+  endMag: number; // kN/m
+  direction?: 'down' | 'up' | 'left' | 'right' | 'local_perp';
   label?: string;
 }
 

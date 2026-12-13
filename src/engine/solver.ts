@@ -17,6 +17,7 @@ import type {
   StructuralNode,
   SupportType,
 } from './types';
+import { resolveDistributedLoadVector, resolvePointLoadVector } from './loadVectors';
 import { generateSolutionSteps } from './steps';
 
 interface InternalNode {
@@ -595,9 +596,7 @@ export function solveStructure(model: StructuralModel): AnalysisResult {
     for (const l of memberLoads) {
       if (l.type === 'point') {
         const idx = findNodeIdxAtRatio(Math.max(0, Math.min(1, l.positionRatio)));
-        const rad = (l.angleDeg * Math.PI) / 180;
-        const fx = l.magnitude * Math.cos(rad);
-        const fy = -l.magnitude * Math.sin(rad);
+        const { fx, fy } = resolvePointLoadVector(l.magnitude, l.angleDeg);
         intermediateNodalLoads.push({ nodeIdx: idx, fx, fy, mz: 0 });
       } else if (l.type === 'moment') {
         const idx = findNodeIdxAtRatio(Math.max(0, Math.min(1, l.positionRatio)));
@@ -617,9 +616,11 @@ export function solveStructure(model: StructuralModel): AnalysisResult {
       const n2 = internalNodes[n2Idx];
       const Le = Math.hypot(n2.x - n1.x, n2.y - n1.y);
 
-      // Compute distributed load intensity at r1 and r2
-      let qGlobalY1 = 0;
-      let qGlobalY2 = 0;
+      // Compute distributed load local projections at r1 and r2 across all directions
+      let qPerp1 = 0;
+      let qPerp2 = 0;
+      let qAxial1 = 0;
+      let qAxial2 = 0;
       for (const l of memberLoads) {
         if (l.type !== 'distributed') continue;
         const rs = Math.min(l.startRatio, l.endRatio);
@@ -630,19 +631,15 @@ export function solveStructure(model: StructuralModel): AnalysisResult {
         const qE = l.startRatio <= l.endRatio ? l.endMag : l.startMag;
         const t1 = Math.max(0, Math.min(1, (r1 - rs) / (re - rs)));
         const t2 = Math.max(0, Math.min(1, (r2 - rs) / (re - rs)));
-        qGlobalY1 += qS + (qE - qS) * t1;
-        qGlobalY2 += qS + (qE - qS) * t2;
+        const qVal1 = qS + (qE - qS) * t1;
+        const qVal2 = qS + (qE - qS) * t2;
+        const vec1 = resolveDistributedLoadVector(l.direction, qVal1, cos, sin);
+        const vec2 = resolveDistributedLoadVector(l.direction, qVal2, cos, sin);
+        qPerp1 += vec1.qPerp;
+        qPerp2 += vec2.qPerp;
+        qAxial1 += vec1.qAxial;
+        qAxial2 += vec2.qAxial;
       }
-
-      // Project downward global load (+qGlobalY downward) into local coordinates
-      // Global force vector per unit length: (0, -qGlobalY)
-      // Local +x' = (cos, sin), local +y' = (-sin, cos)
-      // Downward perpendicular load qPerp (in -y' direction) = qGlobalY * cos
-      // Axial distributed load qAxial (in +x' direction) = -qGlobalY * sin
-      const qPerp1 = qGlobalY1 * cos;
-      const qPerp2 = qGlobalY2 * cos;
-      const qAxial1 = -qGlobalY1 * sin;
-      const qAxial2 = -qGlobalY2 * sin;
 
       const kLocal = createZeroMatrix(6, 6);
       const kAx = EA / Le;
@@ -927,9 +924,7 @@ export function solveStructure(model: StructuralModel): AnalysisResult {
         const ne = nodeMap.get(m.endNodeId)!;
         const px = ns.x + l.positionRatio * (ne.x - ns.x);
         const py = ns.y + l.positionRatio * (ne.y - ns.y);
-        const rad = (l.angleDeg * Math.PI) / 180;
-        const fx = l.magnitude * Math.cos(rad);
-        const fy = -l.magnitude * Math.sin(rad);
+        const { fx, fy } = resolvePointLoadVector(l.magnitude, l.angleDeg);
         sumFx += fx;
         sumFy += fy;
         sumM += px * fy - py * fx;
@@ -942,6 +937,8 @@ export function solveStructure(model: StructuralModel): AnalysisResult {
         const ns = nodeMap.get(m.startNodeId)!;
         const ne = nodeMap.get(m.endNodeId)!;
         const L = Math.hypot(ne.x - ns.x, ne.y - ns.y);
+        const cos = (ne.x - ns.x) / (L || 1);
+        const sin = (ne.y - ns.y) / (L || 1);
         const rs = Math.min(l.startRatio, l.endRatio);
         const re = Math.max(l.startRatio, l.endRatio);
         const qS = l.startRatio <= l.endRatio ? l.startMag : l.endMag;
@@ -950,12 +947,14 @@ export function solveStructure(model: StructuralModel): AnalysisResult {
         if (segLen > 1e-8) {
           const totalW = 0.5 * (qS + qE) * segLen;
           const localCentroidFromStart =
-            qS + qE !== 0 ? (segLen * (qS + 2 * qE)) / (3 * (qS + qE)) : segLen / 2;
+            Math.abs(qS + qE) > 1e-8 ? (segLen * (qS + 2 * qE)) / (3 * (qS + qE)) : segLen / 2;
           const globalRatio = rs + localCentroidFromStart / L;
           const cx = ns.x + globalRatio * (ne.x - ns.x);
           const cy = ns.y + globalRatio * (ne.y - ns.y);
-          sumFy -= totalW;
-          sumM += cx * (-totalW) - cy * 0;
+          const { qx: totalFx, qy: totalFy } = resolveDistributedLoadVector(l.direction, totalW, cos, sin);
+          sumFx += totalFx;
+          sumFy += totalFy;
+          sumM += cx * totalFy - cy * totalFx;
         }
       }
     }

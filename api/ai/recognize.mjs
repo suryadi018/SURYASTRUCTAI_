@@ -1,3 +1,76 @@
+// src/engine/loadVectors.ts
+function getDistributedUnitVector(direction, memberCos, memberSin) {
+  switch (direction) {
+    case "up":
+      return { ux: 0, uy: 1 };
+    case "left":
+      return { ux: -1, uy: 0 };
+    case "right":
+      return { ux: 1, uy: 0 };
+    case "local_perp":
+      return { ux: memberSin, uy: -memberCos };
+    case "down":
+    default:
+      return { ux: 0, uy: -1 };
+  }
+}
+function resolveDistributedLoadVector(direction, mag, memberCos, memberSin) {
+  const { ux, uy } = getDistributedUnitVector(direction, memberCos, memberSin);
+  const qx = mag * ux;
+  const qy = mag * uy;
+  const qAxial = qx * memberCos + qy * memberSin;
+  const qPerp = qx * memberSin - qy * memberCos;
+  return { qx, qy, qAxial, qPerp, ux, uy };
+}
+function getDistributedArrowVector(direction, qVal, memberCos, memberSin) {
+  const { ux, uy } = getDistributedUnitVector(direction, memberCos, memberSin);
+  const sgn = qVal < 0 ? -1 : 1;
+  return { dirX: ux * sgn, dirY: uy * sgn };
+}
+function resolvePointLoadVector(magnitude, angleDeg) {
+  const rad = angleDeg * Math.PI / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const fx = magnitude * cosA;
+  const fy = -magnitude * sinA;
+  const sgn = magnitude < 0 ? -1 : 1;
+  return {
+    fx,
+    fy,
+    ux: cosA * sgn,
+    uy: -sinA * sgn
+  };
+}
+function angleDegFromDirection(direction) {
+  switch (direction) {
+    case "right":
+      return 0;
+    case "down":
+      return 90;
+    case "left":
+      return 180;
+    case "up":
+      return -90;
+    default:
+      return null;
+  }
+}
+function formatDistributedDirectionLabel(direction) {
+  switch (direction) {
+    case "up":
+      return "\u2191 Ke Atas (+Y)";
+    case "left":
+      return "\u2190 Ke Kiri (-X)";
+    case "right":
+      return "\u2192 Ke Kanan (+X)";
+    case "local_perp":
+      return "\u22A5 Tegak Lurus Batang";
+    case "down":
+    default:
+      return "\u2193 Ke Bawah (-Y)";
+  }
+}
+
 // src/engine/steps.ts
 function f2(v) {
   return Math.abs(v) < 1e-4 ? "0.00" : v.toFixed(2);
@@ -28,9 +101,7 @@ function extractManualEquivalentLoads(model) {
       const r = Math.max(0, Math.min(1, load.positionRatio));
       const xBar = n1.x + r * (n2.x - n1.x);
       const yBar = n1.y + r * (n2.y - n1.y);
-      const rad = load.angleDeg * Math.PI / 180;
-      const fx = load.magnitude * Math.cos(rad);
-      const fy = -load.magnitude * Math.sin(rad);
+      const { fx, fy } = resolvePointLoadVector(load.magnitude, load.angleDeg);
       const L = Math.hypot(n2.x - n1.x, n2.y - n1.y);
       out.push({
         id: load.id,
@@ -43,8 +114,8 @@ function extractManualEquivalentLoads(model) {
         mz: 0,
         xBar,
         yBar,
-        detailFormula: `P = ${f2(load.magnitude)} kN pd x_lokal = ${f2(r * L)} m (x=${f2(xBar)} m, y=${f2(yBar)} m)`,
-        detailLatex: `P = ${f2(load.magnitude)}\\text{ kN pada } x_{\\text{lokal}} = ${f2(r * L)}\\text{ m } (x=${f2(xBar)}\\text{ m},\\; y=${f2(yBar)}\\text{ m})`
+        detailFormula: `P = ${f2(load.magnitude)} kN (sudut ${load.angleDeg}\xB0) pd x_lokal = ${f2(r * L)} m -> Fx=${f2(fx)} kN, Fy=${f2(fy)} kN di (${f2(xBar)}, ${f2(yBar)}) m`,
+        detailLatex: `P = ${f2(load.magnitude)}\\text{ kN } (${load.angleDeg}^\\circ)\\text{ pd } x_{\\text{lokal}} = ${f2(r * L)}\\text{ m} \\Rightarrow F_x=${f2(fx)},\\; F_y=${f2(fy)}\\text{ kN di } (${f2(xBar)},\\; ${f2(yBar)})\\text{ m}`
       });
     } else if (load.type === "distributed") {
       const m = memberMap.get(load.memberId);
@@ -53,6 +124,8 @@ function extractManualEquivalentLoads(model) {
       const n2 = nodeMap.get(m.endNodeId);
       if (!n1 || !n2) continue;
       const L = Math.hypot(n2.x - n1.x, n2.y - n1.y);
+      const cos = (n2.x - n1.x) / (L || 1);
+      const sin = (n2.y - n1.y) / (L || 1);
       const rs = Math.min(load.startRatio, load.endRatio);
       const re = Math.max(load.startRatio, load.endRatio);
       const qS = load.startRatio <= load.endRatio ? load.startMag : load.endMag;
@@ -65,19 +138,21 @@ function extractManualEquivalentLoads(model) {
       const rCentroid = rs + (L > 1e-6 ? localCentroidFromStart / L : 0);
       const xBar = n1.x + rCentroid * (n2.x - n1.x);
       const yBar = n1.y + rCentroid * (n2.y - n1.y);
+      const { qx: totalFx, qy: totalFy } = resolveDistributedLoadVector(load.direction, totalQ, cos, sin);
+      const dirLabel = formatDistributedDirectionLabel(load.direction);
       out.push({
         id: load.id,
         label: load.label || `Q_ekiv = ${f2(totalQ)} kN`,
         memberOrNodeLabel: m.label,
         sourceType: "distributed",
-        fx: 0,
-        fy: -totalQ,
-        downwardFy: totalQ,
+        fx: totalFx,
+        fy: totalFy,
+        downwardFy: -totalFy,
         mz: 0,
         xBar,
         yBar,
-        detailFormula: Math.abs(qS - qE) < 1e-4 ? `Q_ekiv = ${f2(qS)} \xD7 ${f2(Lq)} = ${f2(totalQ)} kN di x\u0304 = ${f2(xBar)} m` : `Q_ekiv = 1/2 \xD7 (${f2(qS)} + ${f2(qE)}) \xD7 ${f2(Lq)} = ${f2(totalQ)} kN di x\u0304 = ${f2(xBar)} m`,
-        detailLatex: Math.abs(qS - qE) < 1e-4 ? `Q_{\\text{ekiv}} = ${f2(qS)} \\times ${f2(Lq)} = ${f2(totalQ)}\\text{ kN di } \\bar{x} = ${f2(xBar)}\\text{ m}` : `Q_{\\text{ekiv}} = \\frac{1}{2}(${f2(qS)} + ${f2(qE)}) \\times ${f2(Lq)} = ${f2(totalQ)}\\text{ kN di } \\bar{x} = ${f2(xBar)}\\text{ m}`
+        detailFormula: Math.abs(qS - qE) < 1e-4 ? `Q_ekiv = ${f2(qS)} \xD7 ${f2(Lq)} = ${f2(totalQ)} kN (${dirLabel}) -> Fx=${f2(totalFx)}, Fy=${f2(totalFy)} kN di (${f2(xBar)}, ${f2(yBar)}) m` : `Q_ekiv = 1/2 \xD7 (${f2(qS)} + ${f2(qE)}) \xD7 ${f2(Lq)} = ${f2(totalQ)} kN (${dirLabel}) -> Fx=${f2(totalFx)}, Fy=${f2(totalFy)} kN di (${f2(xBar)}, ${f2(yBar)}) m`,
+        detailLatex: Math.abs(qS - qE) < 1e-4 ? `Q_{\\text{ekiv}} = ${f2(qS)} \\times ${f2(Lq)} = ${f2(totalQ)}\\text{ kN } \\Rightarrow F_x=${f2(totalFx)},\\; F_y=${f2(totalFy)}\\text{ kN di } (${f2(xBar)},\\; ${f2(yBar)})\\text{ m}` : `Q_{\\text{ekiv}} = \\frac{1}{2}(${f2(qS)} + ${f2(qE)}) \\times ${f2(Lq)} = ${f2(totalQ)}\\text{ kN } \\Rightarrow F_x=${f2(totalFx)},\\; F_y=${f2(totalFy)}\\text{ kN di } (${f2(xBar)},\\; ${f2(yBar)})\\text{ m}`
       });
     } else if (load.type === "moment") {
       const m = memberMap.get(load.memberId);
@@ -134,6 +209,7 @@ function buildManualSegments(model, res) {
     if (!n1 || !n2) continue;
     const L = md.length;
     const cos = (n2.x - n1.x) / (L || 1);
+    const sin = (n2.y - n1.y) / (L || 1);
     const memberLoads = model.loads.filter(
       (l) => l.type !== "nodal" && l.memberId === member.id
     );
@@ -155,7 +231,7 @@ function buildManualSegments(model, res) {
     }
     cleanR[cleanR.length - 1] = 1;
     const getQPerpAtRatio = (r) => {
-      let qGlobalY = 0;
+      let qPerpTotal = 0;
       for (const l of memberLoads) {
         if (l.type !== "distributed") continue;
         const rs = Math.min(l.startRatio, l.endRatio);
@@ -165,9 +241,10 @@ function buildManualSegments(model, res) {
         const qS = l.startRatio <= l.endRatio ? l.startMag : l.endMag;
         const qE = l.startRatio <= l.endRatio ? l.endMag : l.startMag;
         const t = Math.max(0, Math.min(1, (r - rs) / (re - rs)));
-        qGlobalY += qS + (qE - qS) * t;
+        const qVal = qS + (qE - qS) * t;
+        qPerpTotal += resolveDistributedLoadVector(l.direction, qVal, cos, sin).qPerp;
       }
-      return qGlobalY * cos;
+      return qPerpTotal;
     };
     for (let i = 0; i < cleanR.length - 1; i++) {
       const rA = cleanR[i];
@@ -361,8 +438,9 @@ function generateSolutionSteps(model, res) {
   const h = sampleMember?.h ?? 300;
   const EI_kNm2 = E * I * 0.01;
   const supportReactions = res.reactions.filter((r) => r.support !== "none");
-  const pivotSupport = supportReactions[0];
-  const otherSupports = supportReactions.slice(1);
+  const pinIdx = supportReactions.findIndex((r) => r.support === "pin");
+  const pivotSupport = supportReactions.length === 2 && pinIdx >= 0 ? supportReactions[pinIdx] : supportReactions[0];
+  const otherSupports = supportReactions.filter((r) => r !== pivotSupport);
   const totalDownwardLoads = eqLoads.reduce((s, l) => s + l.downwardFy, 0);
   const totalRightLoads = eqLoads.reduce((s, l) => s + l.fx, 0);
   const momentTermsAboutPivot = [];
@@ -392,32 +470,30 @@ function generateSolutionSteps(model, res) {
     }
   }
   const manualReactionLatex = [];
-  if (pivotSupport && res.determinacy.degree === 0 && supportReactions.length === 2) {
-    const second = otherSupports[0];
+  const second = otherSupports[0];
+  if (pivotSupport && second && res.determinacy.degree === 0 && supportReactions.length === 2 && second.support === "roller" && Math.abs(second.x - pivotSupport.x) > 1e-4) {
     const spanAB = second.x - pivotSupport.x;
-    if (Math.abs(spanAB) > 1e-4) {
-      manualReactionLatex.push(
-        `\\sum M_{${escapeTex(pivotSupport.label)}} = 0 \\implies ${momentTermsAboutPivot.join(" + ") || "0"} - R_{${escapeTex(second.label)}y} \\cdot ${f2(spanAB)} = 0`
-      );
-      manualReactionLatex.push(
-        `R_{${escapeTex(second.label)}y} = \\frac{${momentNumericProducts.join(" + ") || "0"}}{${f2(spanAB)}} = \\frac{${f2(sumLoadMomentCWAboutPivot)}}{${f2(spanAB)}} = ${f2(second.Ry)}\\text{ kN}`
-      );
-      manualReactionLatex.push(
-        `\\sum F_y = 0 \\implies R_{${escapeTex(pivotSupport.label)}y} + R_{${escapeTex(second.label)}y} - (${f2(totalDownwardLoads)}) = 0 \\implies R_{${escapeTex(pivotSupport.label)}y} = ${f2(totalDownwardLoads)} - ${f2(second.Ry)} = ${f2(pivotSupport.Ry)}\\text{ kN}`
-      );
-      manualReactionLatex.push(
-        `\\sum F_x = 0 \\implies R_{${escapeTex(pivotSupport.label)}x} + (${f2(totalRightLoads)}) = 0 \\implies R_{${escapeTex(pivotSupport.label)}x} = ${f2(pivotSupport.Rx)}\\text{ kN}`
-      );
-    }
+    manualReactionLatex.push(
+      `\\sum M_{${escapeTex(pivotSupport.label)}} = 0 \\implies ${momentTermsAboutPivot.join(" + ") || "0"} - R_{${escapeTex(second.label)}y} \\cdot ${f2(spanAB)} = 0`
+    );
+    manualReactionLatex.push(
+      `R_{${escapeTex(second.label)}y} = \\frac{${momentNumericProducts.join(" + ") || "0"}}{${f2(spanAB)}} = \\frac{${f2(sumLoadMomentCWAboutPivot)}}{${f2(spanAB)}} = ${f2(second.Ry)}\\text{ kN}`
+    );
+    manualReactionLatex.push(
+      `\\sum F_y = 0 \\implies R_{${escapeTex(pivotSupport.label)}y} + R_{${escapeTex(second.label)}y} - (${f2(totalDownwardLoads)}) = 0 \\implies R_{${escapeTex(pivotSupport.label)}y} = ${f2(totalDownwardLoads)} - (${f2(second.Ry)}) = ${f2(pivotSupport.Ry)}\\text{ kN}`
+    );
+    manualReactionLatex.push(
+      `\\sum F_x = 0 \\implies R_{${escapeTex(pivotSupport.label)}x} + (${f2(totalRightLoads)}) = 0 \\implies R_{${escapeTex(pivotSupport.label)}x} = ${f2(pivotSupport.Rx)}\\text{ kN}`
+    );
   } else if (pivotSupport && pivotSupport.support === "fixed" && supportReactions.length === 1) {
     manualReactionLatex.push(
-      `\\sum F_y = 0 \\implies R_{${escapeTex(pivotSupport.label)}y} = \\sum F_{y,\\text{beban}} = ${eqLoads.filter((l) => Math.abs(l.downwardFy) > 1e-4).map((l) => f2(l.downwardFy)).join(" + ") || "0.00"} = ${f2(pivotSupport.Ry)}\\text{ kN}`
+      `\\sum F_y = 0 \\implies R_{${escapeTex(pivotSupport.label)}y} = \\sum F_{y,\\text{beban ke bawah}} = ${eqLoads.filter((l) => Math.abs(l.downwardFy) > 1e-4).map((l) => f2(l.downwardFy)).join(" + ") || "0.00"} = ${f2(pivotSupport.Ry)}\\text{ kN}`
     );
     manualReactionLatex.push(
       `\\sum M_{${escapeTex(pivotSupport.label)}} = 0 \\implies M_{${escapeTex(pivotSupport.label)}} = ${momentTermsAboutPivot.join(" + ") || "0"} = ${f2(pivotSupport.Mz)}\\text{ kNm}`
     );
     manualReactionLatex.push(
-      `\\sum F_x = 0 \\implies R_{${escapeTex(pivotSupport.label)}x} = ${f2(pivotSupport.Rx)}\\text{ kN}`
+      `\\sum F_x = 0 \\implies R_{${escapeTex(pivotSupport.label)}x} + (${f2(totalRightLoads)}) = 0 \\implies R_{${escapeTex(pivotSupport.label)}x} = ${f2(pivotSupport.Rx)}\\text{ kN}`
     );
   } else {
     if (res.determinacy.degree > 0) {
@@ -465,7 +541,7 @@ function generateSolutionSteps(model, res) {
         `L_{\\text{total}} = ${f2(totalSpan)}\\text{ m},\\; E = ${E}\\text{ GPa},\\; A = ${A}\\text{ cm}^2,\\; I = ${I}\\text{ cm}^4,\\; EI = ${f2(EI_kNm2)}\\text{ kNm}^2`,
         ...eqLoads.slice(0, 6).map((l) => l.detailLatex)
       ],
-      resultSummary: `Tumpuan: ${supportSummary}. Total beban vertikal \u03A3Fy_beban = ${f2(totalDownwardLoads)} kN (ke bawah).`
+      resultSummary: `Tumpuan: ${supportSummary}. Total beban vertikal \u03A3Fy_beban = ${f2(totalDownwardLoads)} kN (ke bawah), horizontal \u03A3Fx_beban = ${f2(totalRightLoads)} kN.`
     },
     {
       number: 3,
@@ -1067,9 +1143,7 @@ function solveStructure(model) {
     for (const l of memberLoads) {
       if (l.type === "point") {
         const idx = findNodeIdxAtRatio(Math.max(0, Math.min(1, l.positionRatio)));
-        const rad = l.angleDeg * Math.PI / 180;
-        const fx = l.magnitude * Math.cos(rad);
-        const fy = -l.magnitude * Math.sin(rad);
+        const { fx, fy } = resolvePointLoadVector(l.magnitude, l.angleDeg);
         intermediateNodalLoads.push({ nodeIdx: idx, fx, fy, mz: 0 });
       } else if (l.type === "moment") {
         const idx = findNodeIdxAtRatio(Math.max(0, Math.min(1, l.positionRatio)));
@@ -1086,8 +1160,10 @@ function solveStructure(model) {
       const n1 = internalNodes[n1Idx];
       const n2 = internalNodes[n2Idx];
       const Le = Math.hypot(n2.x - n1.x, n2.y - n1.y);
-      let qGlobalY1 = 0;
-      let qGlobalY2 = 0;
+      let qPerp1 = 0;
+      let qPerp2 = 0;
+      let qAxial1 = 0;
+      let qAxial2 = 0;
       for (const l of memberLoads) {
         if (l.type !== "distributed") continue;
         const rs = Math.min(l.startRatio, l.endRatio);
@@ -1098,13 +1174,15 @@ function solveStructure(model) {
         const qE = l.startRatio <= l.endRatio ? l.endMag : l.startMag;
         const t1 = Math.max(0, Math.min(1, (r1 - rs) / (re - rs)));
         const t2 = Math.max(0, Math.min(1, (r2 - rs) / (re - rs)));
-        qGlobalY1 += qS + (qE - qS) * t1;
-        qGlobalY2 += qS + (qE - qS) * t2;
+        const qVal1 = qS + (qE - qS) * t1;
+        const qVal2 = qS + (qE - qS) * t2;
+        const vec1 = resolveDistributedLoadVector(l.direction, qVal1, cos, sin);
+        const vec2 = resolveDistributedLoadVector(l.direction, qVal2, cos, sin);
+        qPerp1 += vec1.qPerp;
+        qPerp2 += vec2.qPerp;
+        qAxial1 += vec1.qAxial;
+        qAxial2 += vec2.qAxial;
       }
-      const qPerp1 = qGlobalY1 * cos;
-      const qPerp2 = qGlobalY2 * cos;
-      const qAxial1 = -qGlobalY1 * sin;
-      const qAxial2 = -qGlobalY2 * sin;
       const kLocal = createZeroMatrix(6, 6);
       const kAx = EA / Le;
       kLocal[0][0] = kAx;
@@ -1349,9 +1427,7 @@ function solveStructure(model) {
         const ne = nodeMap.get(m.endNodeId);
         const px = ns.x + l.positionRatio * (ne.x - ns.x);
         const py = ns.y + l.positionRatio * (ne.y - ns.y);
-        const rad = l.angleDeg * Math.PI / 180;
-        const fx = l.magnitude * Math.cos(rad);
-        const fy = -l.magnitude * Math.sin(rad);
+        const { fx, fy } = resolvePointLoadVector(l.magnitude, l.angleDeg);
         sumFx += fx;
         sumFy += fy;
         sumM += px * fy - py * fx;
@@ -1364,6 +1440,8 @@ function solveStructure(model) {
         const ns = nodeMap.get(m.startNodeId);
         const ne = nodeMap.get(m.endNodeId);
         const L = Math.hypot(ne.x - ns.x, ne.y - ns.y);
+        const cos = (ne.x - ns.x) / (L || 1);
+        const sin = (ne.y - ns.y) / (L || 1);
         const rs = Math.min(l.startRatio, l.endRatio);
         const re = Math.max(l.startRatio, l.endRatio);
         const qS = l.startRatio <= l.endRatio ? l.startMag : l.endMag;
@@ -1371,12 +1449,14 @@ function solveStructure(model) {
         const segLen = (re - rs) * L;
         if (segLen > 1e-8) {
           const totalW = 0.5 * (qS + qE) * segLen;
-          const localCentroidFromStart = qS + qE !== 0 ? segLen * (qS + 2 * qE) / (3 * (qS + qE)) : segLen / 2;
+          const localCentroidFromStart = Math.abs(qS + qE) > 1e-8 ? segLen * (qS + 2 * qE) / (3 * (qS + qE)) : segLen / 2;
           const globalRatio = rs + localCentroidFromStart / L;
           const cx = ns.x + globalRatio * (ne.x - ns.x);
           const cy = ns.y + globalRatio * (ne.y - ns.y);
-          sumFy -= totalW;
-          sumM += cx * -totalW - cy * 0;
+          const { qx: totalFx, qy: totalFy } = resolveDistributedLoadVector(l.direction, totalW, cos, sin);
+          sumFx += totalFx;
+          sumFy += totalFy;
+          sumM += cx * totalFy - cy * totalFx;
         }
       }
     }
@@ -1832,7 +1912,7 @@ function renderWireframePngBase64(nodes, members, loads = [], width = 680, heigh
       drawLine(sx, sy, sx - 12, sy + 18, 1, 5, 150, 105);
       drawLine(sx - 12, sy + 18, sx + 12, sy + 18, 1, 5, 150, 105);
       drawLine(sx + 12, sy + 18, sx, sy, 1, 5, 150, 105);
-    } else if (n.support === "roller" || n.support === "roller_x") {
+    } else if (n.support === "roller") {
       for (let a = 0; a < 36; a++) {
         const ang1 = a / 36 * Math.PI * 2;
         const ang2 = (a + 1) / 36 * Math.PI * 2;
@@ -1848,6 +1928,22 @@ function renderWireframePngBase64(nodes, members, loads = [], width = 680, heigh
         );
       }
       drawLine(sx - 13, sy + 21, sx + 13, sy + 21, 1, 2, 132, 199);
+    } else if (n.support === "roller_x") {
+      for (let a = 0; a < 36; a++) {
+        const ang1 = a / 36 * Math.PI * 2;
+        const ang2 = (a + 1) / 36 * Math.PI * 2;
+        drawLine(
+          sx + 10 + Math.cos(ang1) * 9,
+          sy + Math.sin(ang1) * 9,
+          sx + 10 + Math.cos(ang2) * 9,
+          sy + Math.sin(ang2) * 9,
+          1,
+          2,
+          132,
+          199
+        );
+      }
+      drawLine(sx + 21, sy - 13, sx + 21, sy + 13, 1, 2, 132, 199);
     } else if (n.support === "fixed") {
       drawLine(sx - 4, sy - 14, sx - 4, sy + 14, 2, 100, 116, 139);
     }
@@ -1858,25 +1954,50 @@ function renderWireframePngBase64(nodes, members, loads = [], width = 680, heigh
       const sy1 = toY(l.y);
       const sx2 = toX(l.x2);
       const sy2 = toY(l.y2);
-      const h = 24;
-      drawLine(sx1, sy1 - h, sx2, sy2 - h, 1, 217, 119, 6);
+      const baseDx = l.dirX ?? 0;
+      const baseDy = l.dirY ?? -1;
+      const uLen = Math.hypot(baseDx, baseDy) || 1;
+      const sux = baseDx / uLen;
+      const suy = -baseDy / uLen;
+      const perpX = -suy;
+      const perpY = sux;
+      const q1 = l.mag ?? 0;
+      const q2 = l.mag2 ?? q1;
+      const maxAbs = Math.max(Math.abs(q1), Math.abs(q2), 1);
+      const maxH = 26;
+      const h1 = Math.abs(q1) > 1e-4 ? Math.max(8, Math.abs(q1) / maxAbs * maxH) : 0;
+      const h2 = Math.abs(q2) > 1e-4 ? Math.max(8, Math.abs(q2) / maxAbs * maxH) : 0;
+      const sgn1 = q1 < 0 ? -1 : 1;
+      const sgn2 = q2 < 0 ? -1 : 1;
+      const topX1 = sx1 - sux * sgn1 * h1;
+      const topY1 = sy1 - suy * sgn1 * h1;
+      const topX2 = sx2 - sux * sgn2 * h2;
+      const topY2 = sy2 - suy * sgn2 * h2;
+      drawLine(topX1, topY1, topX2, topY2, 1, 217, 119, 6);
+      drawLine(sx1, sy1, topX1, topY1, 1, 217, 119, 6);
+      drawLine(sx2, sy2, topX2, topY2, 1, 217, 119, 6);
       for (let i = 0; i <= 5; i++) {
         const t = i / 5;
+        const qt = q1 + (q2 - q1) * t;
+        if (Math.abs(qt) <= 1e-4) continue;
+        const sgn = qt < 0 ? -1 : 1;
+        const ht = Math.max(8, Math.abs(qt) / maxAbs * maxH);
         const ax = sx1 + (sx2 - sx1) * t;
         const ay = sy1 + (sy2 - sy1) * t;
-        drawLine(ax, ay - h, ax, ay - 3, 1, 217, 119, 6);
-        drawLine(ax, ay - 3, ax - 3, ay - 9, 1, 217, 119, 6);
-        drawLine(ax, ay - 3, ax + 3, ay - 9, 1, 217, 119, 6);
+        const dx = sux * sgn;
+        const dy = suy * sgn;
+        const tailX = ax - dx * ht;
+        const tailY = ay - dy * ht;
+        const tipX = ax - dx * 2;
+        const tipY = ay - dy * 2;
+        drawLine(tailX, tailY, tipX, tipY, 1, 217, 119, 6);
+        drawLine(tipX, tipY, tipX - dx * 6 + perpX * 3, tipY - dy * 6 + perpY * 3, 1, 217, 119, 6);
+        drawLine(tipX, tipY, tipX - dx * 6 - perpX * 3, tipY - dy * 6 - perpY * 3, 1, 217, 119, 6);
       }
-      drawText(
-        `Q=${Math.abs(l.mag ?? 0).toFixed(0)}`,
-        (sx1 + sx2) / 2 - 18,
-        Math.min(sy1, sy2) - h - 14,
-        2,
-        180,
-        83,
-        9
-      );
+      const midTopX = (topX1 + topX2) / 2 - sux * 16 - 14;
+      const midTopY = (topY1 + topY2) / 2 - suy * 14 - 4;
+      const qLabel = Math.abs(q1 - q2) < 0.05 ? `Q=${Math.abs(q1).toFixed(0)}` : `Q=${Math.abs(q1).toFixed(0)}/${Math.abs(q2).toFixed(0)}`;
+      drawText(qLabel, midTopX, midTopY, 2, 180, 83, 9);
       continue;
     }
     if (l.kind === "moment" && l.mag && Math.abs(l.mag) > 1e-3) {
@@ -2290,17 +2411,24 @@ CRITICAL RULES:
         - If a concentrated moment arc acts directly ON a joint, set "mz" (negative for clockwise, positive for counter-clockwise).
      b) MEMBER POINT LOADS -> "pointLoads":
         - Check EVERY vertical column, horizontal beam, and inclined rafter along its span/height!
-        - "positionRatio": 0.0 (startNode) to 1.0 (endNode) \u2014 e.g. mid-height = 0.5.
-        - "angleDeg" convention (global direction force pushes toward):
-          * 0 = RIGHTWARD horizontal force (\u2192), e.g. 30 kN horizontal arrow pointing right on column AB -> angleDeg: 0
-          * 90 = DOWNWARD vertical force (\u2193)
-          * 180 = LEFTWARD horizontal force (\u2190)
-          * -90 or 270 = UPWARD vertical force (\u2191)
+        - "positionRatio": 0.0 (startNode) to 1.0 (endNode) \u2014 measure STRICTLY from startNode toward endNode (e.g. mid-span = 0.5). For horizontal/inclined beams, prefer left-to-right node ordering (startNode.x <= endNode.x).
+        - ALWAYS extract a POSITIVE "magnitude" (> 0) AND BOTH explicit "direction" AND "angleDeg" matching the arrow head direction in the drawing:
+          * "right" (angleDeg: 0): horizontal arrow pointing RIGHT (\u2192), e.g. 30 kN horizontal arrow pointing right onto a vertical column -> direction: "right", angleDeg: 0 (NEVER put 90!)
+          * "down" (angleDeg: 90): vertical arrow pointing DOWN (\u2193), e.g. 50 kN pointing down at C -> direction: "down", angleDeg: 90
+          * "left" (angleDeg: 180): horizontal arrow pointing LEFT (\u2190)
+          * "up" (angleDeg: -90): vertical arrow pointing UP (\u2191), e.g. 50 kN pushing UPWARD at D -> direction: "up", angleDeg: -90 (NEVER confuse upward \u2191 with downward \u2193!)
+          * "angled": inclined/oblique arrow where cos(angleDeg) is X direction and -sin(angleDeg) is Y direction.
      c) CONCENTRATED MOMENTS ON MEMBERS -> "momentLoads":
         - Look carefully for ANY curved circular/C-shaped arrow labeled in kN\xB7m or kNm on vertical columns, beams, or overhangs (e.g. "60 kN\xB7m" clockwise arc at mid-height of column DE)!
         - Extract EVERY curved moment arrow with "positionRatio" (0..1) and "magnitude": NEGATIVE (e.g. -60) for CLOCKWISE (\u21BB / searah jarum jam), POSITIVE (e.g. +60) for COUNTER-CLOCKWISE (\u21BA / berlawanan jarum jam)!
      d) DISTRIBUTED LOADS -> "distributedLoads":
-        - Uniform rectangular, triangular, or trapezoidal load arrow banks (e.g. q = 40 kN/m on cantilever W-A): startRatio..endRatio (0..1), startMag & endMag in kN/m (+ downward).
+        - Uniform rectangular, triangular, or trapezoidal load arrow banks (e.g. q = 40 kN/m on cantilever W-A, or 10 kN/m \u2190 horizontal wind load on column E-F):
+        - "startRatio".."endRatio" (0..1 from startNode to endNode), POSITIVE "startMag" & "endMag" in kN/m, AND explicit "direction":
+          * "down": arrows point VERTICALLY DOWNWARD (\u2193) \u2014 use this for gravity loads on horizontal OR inclined beams/rafters (e.g. 20 kN/m \u2193 on sloped beam AB)!
+          * "up": arrows point VERTICALLY UPWARD (\u2191)
+          * "left": arrows point HORIZONTALLY LEFTWARD (\u2190) \u2014 e.g. 10 kN/m \u2190 pushing leftward on the right face of vertical column EF -> direction: "left", startMag: 10, endMag: 10!
+          * "right": arrows point HORIZONTALLY RIGHTWARD (\u2192) \u2014 e.g. wind load pushing rightward on the left face of a vertical column -> direction: "right"
+          * "local_perp": ONLY if arrows are drawn explicitly perpendicular to an inclined member instead of vertical/horizontal.
    - Set "memberType": "truss" on unloaded pin-jointed axial truss bars, and "beam" or "column" on members carrying transverse bending loads, UDLs, cantilevers, or concentrated moments!
    - STRICT RULE: NEVER emit any load with 0 magnitude (do NOT add dummy pointLoads with magnitude=0 or nodalLoads with fx=0, fy=0, mz=0). Do NOT place external loads at ground supports unless an external load arrow explicitly points directly at the support symbol.
 10. Provide reasonable structural steel/concrete E (GPa), A (cm^2), I (cm^4), h (mm) if not specified, and state that assumption in Indonesian in "assumptions".`;
@@ -2356,9 +2484,10 @@ CRITICAL RULES:
               positionRatio: { type: SchemaType.NUMBER },
               magnitude: { type: SchemaType.NUMBER },
               angleDeg: { type: SchemaType.NUMBER },
+              direction: { type: SchemaType.STRING },
               label: { type: SchemaType.STRING }
             },
-            required: ["id", "memberId", "positionRatio", "magnitude", "angleDeg"]
+            required: ["id", "memberId", "positionRatio", "magnitude", "angleDeg", "direction"]
           }
         },
         distributedLoads: {
@@ -2372,9 +2501,10 @@ CRITICAL RULES:
               endRatio: { type: SchemaType.NUMBER },
               startMag: { type: SchemaType.NUMBER },
               endMag: { type: SchemaType.NUMBER },
+              direction: { type: SchemaType.STRING },
               label: { type: SchemaType.STRING }
             },
-            required: ["id", "memberId", "startRatio", "endRatio", "startMag", "endMag"]
+            required: ["id", "memberId", "startRatio", "endRatio", "startMag", "endMag", "direction"]
           }
         },
         momentLoads: {
@@ -2513,16 +2643,64 @@ CRITICAL RULES:
       };
       const cleanPointLoads = (Array.isArray(rawParsed.pointLoads) ? rawParsed.pointLoads : []).map((l) => {
         const resolved = resolveMember(String(l.memberId || ""));
-        const mag = Number(l.magnitude) || 0;
-        if (!resolved || Math.abs(mag) <= 1e-4) return null;
-        return { ...l, memberId: resolved.id, magnitude: mag };
+        const rawMag = Number(l.magnitude) || 0;
+        if (!resolved || Math.abs(rawMag) <= 1e-4) return null;
+        const rawDir = String(l.direction || "").toLowerCase();
+        const dirEnum = ["down", "up", "left", "right", "angled"].includes(rawDir) ? rawDir : void 0;
+        const dirAngle = angleDegFromDirection(dirEnum);
+        let angleDeg = dirAngle !== null ? dirAngle : Number(l.angleDeg ?? 90);
+        let mag = rawMag;
+        let finalDir = dirEnum;
+        if (mag < 0) {
+          mag = Math.abs(mag);
+          angleDeg = (angleDeg + 180 + 540) % 360 - 180;
+          if (dirEnum === "down") finalDir = "up";
+          else if (dirEnum === "up") finalDir = "down";
+          else if (dirEnum === "left") finalDir = "right";
+          else if (dirEnum === "right") finalDir = "left";
+        }
+        const posRatio = Math.max(0, Math.min(1, Number(l.positionRatio ?? 0.5) || 0.5));
+        return {
+          ...l,
+          memberId: resolved.id,
+          positionRatio: posRatio,
+          magnitude: mag,
+          angleDeg,
+          direction: finalDir
+        };
       }).filter((l) => l !== null);
       const cleanDistLoads = (Array.isArray(rawParsed.distributedLoads) ? rawParsed.distributedLoads : []).map((l) => {
         const resolved = resolveMember(String(l.memberId || ""));
-        const sMag = Number(l.startMag) || 0;
-        const eMag = Number(l.endMag ?? l.startMag) || 0;
+        let sMag = Number(l.startMag) || 0;
+        let eMag = Number(l.endMag ?? l.startMag) || 0;
         if (!resolved || Math.abs(sMag) <= 1e-4 && Math.abs(eMag) <= 1e-4) return null;
-        return { ...l, memberId: resolved.id, startMag: sMag, endMag: eMag };
+        const rawDir = String(l.direction || "down").toLowerCase();
+        let direction = [
+          "down",
+          "up",
+          "left",
+          "right",
+          "local_perp"
+        ].includes(rawDir) ? rawDir : "down";
+        if (sMag <= 0 && eMag <= 0 && (sMag < 0 || eMag < 0)) {
+          sMag = Math.abs(sMag);
+          eMag = Math.abs(eMag);
+          if (direction === "down") direction = "up";
+          else if (direction === "up") direction = "down";
+          else if (direction === "left") direction = "right";
+          else if (direction === "right") direction = "left";
+        }
+        const startRatio = Math.max(0, Math.min(1, Number(l.startRatio ?? 0)));
+        const endRatio = Math.max(0, Math.min(1, Number(l.endRatio ?? 1)));
+        return {
+          ...l,
+          memberId: resolved.id,
+          startRatio,
+          endRatio,
+          startMag: sMag,
+          endMag: eMag,
+          direction
+        };
       }).filter((l) => l !== null);
       const cleanMomentLoads = (Array.isArray(rawParsed.momentLoads) ? rawParsed.momentLoads : []).map((l) => {
         const resolved = resolveMember(String(l.memberId || ""));
@@ -2590,6 +2768,7 @@ CRITICAL RULES:
           positionRatio: Number(l.positionRatio) || 0.5,
           magnitude: Number(l.magnitude) || 0,
           angleDeg: Number(l.angleDeg ?? 90),
+          direction: l.direction || void 0,
           label: l.label ? String(l.label) : void 0
         })),
         ...clean.cleanDistLoads.map((l, i) => ({
@@ -2600,6 +2779,7 @@ CRITICAL RULES:
           endRatio: Number(l.endRatio ?? 1),
           startMag: Number(l.startMag) || 0,
           endMag: Number(l.endMag) || 0,
+          direction: l.direction || "down",
           label: l.label ? String(l.label) : void 0
         })),
         ...clean.cleanMomentLoads.map((l, i) => ({
@@ -2929,13 +3109,13 @@ CRITICAL RULES:
           if (!n1 || !n2) return null;
           const r = Number(l.positionRatio ?? 0.5);
           const mag = Number(l.magnitude) || 0;
-          const rad = Number(l.angleDeg ?? 90) * Math.PI / 180;
+          const { fx, fy } = resolvePointLoadVector(mag, Number(l.angleDeg ?? 90));
           return {
             kind: "point",
             x: n1.x + r * (n2.x - n1.x),
             y: n1.y + r * (n2.y - n1.y),
-            fx: Math.cos(rad) * mag,
-            fy: -Math.sin(rad) * mag
+            fx,
+            fy
           };
         }),
         ...clean.cleanDistLoads.map((l) => {
@@ -2943,15 +3123,25 @@ CRITICAL RULES:
           const n1 = m ? nodeMap.get(m.startNodeId) : void 0;
           const n2 = m ? nodeMap.get(m.endNodeId) : void 0;
           if (!n1 || !n2) return null;
+          const mLen = Math.hypot(n2.x - n1.x, n2.y - n1.y) || 1;
+          const cos = (n2.x - n1.x) / mLen;
+          const sin = (n2.y - n1.y) / mLen;
           const r1 = Number(l.startRatio ?? 0);
           const r2 = Number(l.endRatio ?? 1);
+          const sMag = Number(l.startMag ?? 0);
+          const eMag = Number(l.endMag ?? sMag);
+          const dir = l.direction || "down";
+          const { dirX, dirY } = getDistributedArrowVector(dir, 1, cos, sin);
           return {
             kind: "distributed",
             x: n1.x + r1 * (n2.x - n1.x),
             y: n1.y + r1 * (n2.y - n1.y),
             x2: n1.x + r2 * (n2.x - n1.x),
             y2: n1.y + r2 * (n2.y - n1.y),
-            mag: Number(l.startMag ?? l.endMag ?? 0)
+            dirX,
+            dirY,
+            mag: sMag,
+            mag2: eMag
           };
         }),
         ...clean.cleanMomentLoads.map((l) => {
@@ -3046,7 +3236,8 @@ ${bestAudit.diagSummary.map((d, idx) => `  ${idx + 1}. ${d}`).join("\n")}
    Compare EVERY load in Image 1 against the red/amber/purple load markings in Image 2 AND the previous load arrays below (DO NOT drop valid loads like UDL q or moment M when adding missing loads!):
    - TOP CHORD & CANTILEVER LOADS: Are ALL downward/angled arrows at top joints (e.g. 50 kN at C, 20 kN at D) and ALL distributed loads (q kN/m rectangular/triangular arrow banks, e.g. 40 kN/m on W-A) present in "nodalLoads" / "distributedLoads"?
    - BOTTOM CHORD HANGING/POINTING LOADS: Look BELOW the bottom chord joints! Are ANY downward arrows pulling below bottom joints (e.g. 25 kN \u2193 below node F) missing from "nodalLoads"? ADD THEM (fy negative)!
-   - COLUMN & BEAM POINT LOADS: Check EVERY vertical column and horizontal/inclined beam for mid-span/mid-height arrows ("pointLoads" with exact angleDeg: 0=right \u2192, 90=down \u2193, 180=left \u2190, -90/270=up \u2191).
+   - COLUMN & BEAM POINT LOADS: Check EVERY vertical column and horizontal/inclined beam for mid-span/mid-height arrows ("pointLoads" with exact direction AND angleDeg: "right"/0=\u2192, "down"/90=\u2193, "left"/180=\u2190, "up"/-90=\u2191). Compare EVERY red arrow direction in Image 2 against Image 1 \u2014 if a force points UP (\u2191), RIGHT (\u2192), or LEFT (\u2190) in Image 1, Image 2 MUST point that EXACT same direction!
+   - DISTRIBUTED LOAD DIRECTIONS: Check EVERY amber UDL arrow bank in Image 2 vs Image 1! Vertical downward gravity loads (even on inclined beams) MUST use direction:"down" (\u2193); horizontal leftward wind loads on the right face of a vertical column MUST use direction:"left" (\u2190); horizontal rightward wind loads MUST use direction:"right" (\u2192); upward UDLs MUST use direction:"up" (\u2191).
    - CONCENTRATED MOMENT ARCS (CW / CCW): Scan EVERY column (especially right-hand vertical members like D-E!), beam, and joint in Image 1 for ANY curved moment arrow labeled in kN\xB7m or kNm (e.g. 60 kN\xB7m clockwise \u21BB on column DE)! Put it in "momentLoads" (or nodalLoads.mz) with negative magnitude (-60) for CLOCKWISE and positive for COUNTER-CLOCKWISE! Make sure any member carrying a mid-span pointLoad, distributedLoad, or momentLoad has memberType="beam" or "column" (NOT "truss").
 
 Previous nodes (${finalClean.cleanNodes.length}): ${JSON.stringify(

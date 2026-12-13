@@ -21,7 +21,10 @@ export interface WireframeLoad {
   y2?: number;
   fx?: number;
   fy?: number;
+  dirX?: number;
+  dirY?: number;
   mag?: number;
+  mag2?: number;
   placeBelow?: boolean;
 }
 
@@ -250,7 +253,7 @@ export function renderWireframePngBase64(
       drawLine(sx, sy, sx - 12, sy + 18, 1, 5, 150, 105);
       drawLine(sx - 12, sy + 18, sx + 12, sy + 18, 1, 5, 150, 105);
       drawLine(sx + 12, sy + 18, sx, sy, 1, 5, 150, 105);
-    } else if (n.support === 'roller' || n.support === 'roller_x') {
+    } else if (n.support === 'roller') {
       for (let a = 0; a < 36; a++) {
         const ang1 = (a / 36) * Math.PI * 2;
         const ang2 = ((a + 1) / 36) * Math.PI * 2;
@@ -266,6 +269,22 @@ export function renderWireframePngBase64(
         );
       }
       drawLine(sx - 13, sy + 21, sx + 13, sy + 21, 1, 2, 132, 199);
+    } else if (n.support === 'roller_x') {
+      for (let a = 0; a < 36; a++) {
+        const ang1 = (a / 36) * Math.PI * 2;
+        const ang2 = ((a + 1) / 36) * Math.PI * 2;
+        drawLine(
+          sx + 10 + Math.cos(ang1) * 9,
+          sy + Math.sin(ang1) * 9,
+          sx + 10 + Math.cos(ang2) * 9,
+          sy + Math.sin(ang2) * 9,
+          1,
+          2,
+          132,
+          199
+        );
+      }
+      drawLine(sx + 21, sy - 13, sx + 21, sy + 13, 1, 2, 132, 199);
     } else if (n.support === 'fixed') {
       drawLine(sx - 4, sy - 14, sx - 4, sy + 14, 2, 100, 116, 139);
     }
@@ -278,25 +297,57 @@ export function renderWireframePngBase64(
       const sy1 = toY(l.y);
       const sx2 = toX(l.x2);
       const sy2 = toY(l.y2);
-      const h = 24;
-      drawLine(sx1, sy1 - h, sx2, sy2 - h, 1, 217, 119, 6);
+      const baseDx = l.dirX ?? 0;
+      const baseDy = l.dirY ?? -1;
+      const uLen = Math.hypot(baseDx, baseDy) || 1;
+      // Screen direction unit vector (+x right, -y up)
+      const sux = baseDx / uLen;
+      const suy = -baseDy / uLen;
+      const perpX = -suy;
+      const perpY = sux;
+
+      const q1 = l.mag ?? 0;
+      const q2 = l.mag2 ?? q1;
+      const maxAbs = Math.max(Math.abs(q1), Math.abs(q2), 1);
+      const maxH = 26;
+      const h1 = Math.abs(q1) > 1e-4 ? Math.max(8, (Math.abs(q1) / maxAbs) * maxH) : 0;
+      const h2 = Math.abs(q2) > 1e-4 ? Math.max(8, (Math.abs(q2) / maxAbs) * maxH) : 0;
+      const sgn1 = q1 < 0 ? -1 : 1;
+      const sgn2 = q2 < 0 ? -1 : 1;
+
+      const topX1 = sx1 - sux * sgn1 * h1;
+      const topY1 = sy1 - suy * sgn1 * h1;
+      const topX2 = sx2 - sux * sgn2 * h2;
+      const topY2 = sy2 - suy * sgn2 * h2;
+      drawLine(topX1, topY1, topX2, topY2, 1, 217, 119, 6);
+      drawLine(sx1, sy1, topX1, topY1, 1, 217, 119, 6);
+      drawLine(sx2, sy2, topX2, topY2, 1, 217, 119, 6);
+
       for (let i = 0; i <= 5; i++) {
         const t = i / 5;
+        const qt = q1 + (q2 - q1) * t;
+        if (Math.abs(qt) <= 1e-4) continue;
+        const sgn = qt < 0 ? -1 : 1;
+        const ht = Math.max(8, (Math.abs(qt) / maxAbs) * maxH);
         const ax = sx1 + (sx2 - sx1) * t;
         const ay = sy1 + (sy2 - sy1) * t;
-        drawLine(ax, ay - h, ax, ay - 3, 1, 217, 119, 6);
-        drawLine(ax, ay - 3, ax - 3, ay - 9, 1, 217, 119, 6);
-        drawLine(ax, ay - 3, ax + 3, ay - 9, 1, 217, 119, 6);
+        const dx = sux * sgn;
+        const dy = suy * sgn;
+        const tailX = ax - dx * ht;
+        const tailY = ay - dy * ht;
+        const tipX = ax - dx * 2;
+        const tipY = ay - dy * 2;
+        drawLine(tailX, tailY, tipX, tipY, 1, 217, 119, 6);
+        drawLine(tipX, tipY, tipX - dx * 6 + perpX * 3, tipY - dy * 6 + perpY * 3, 1, 217, 119, 6);
+        drawLine(tipX, tipY, tipX - dx * 6 - perpX * 3, tipY - dy * 6 - perpY * 3, 1, 217, 119, 6);
       }
-      drawText(
-        `Q=${Math.abs(l.mag ?? 0).toFixed(0)}`,
-        (sx1 + sx2) / 2 - 18,
-        Math.min(sy1, sy2) - h - 14,
-        2,
-        180,
-        83,
-        9
-      );
+      const midTopX = (topX1 + topX2) / 2 - sux * 16 - 14;
+      const midTopY = (topY1 + topY2) / 2 - suy * 14 - 4;
+      const qLabel =
+        Math.abs(q1 - q2) < 0.05
+          ? `Q=${Math.abs(q1).toFixed(0)}`
+          : `Q=${Math.abs(q1).toFixed(0)}/${Math.abs(q2).toFixed(0)}`;
+      drawText(qLabel, midTopX, midTopY, 2, 180, 83, 9);
       continue;
     }
 

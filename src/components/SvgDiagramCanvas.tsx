@@ -8,6 +8,7 @@ import {
   FileCode2,
 } from 'lucide-react';
 import type { AnalysisResult, StructuralModel } from '../engine/types';
+import { getDistributedArrowVector, resolvePointLoadVector } from '../engine/loadVectors';
 import { renderReportDiagramPng, type DiagramKind } from '../utils/diagramExport';
 
 export type DiagramMode = 'FBD' | 'N' | 'Q' | 'M' | 'DEFORM' | 'ALL';
@@ -418,9 +419,9 @@ export function SvgDiagramCanvas({
                       const dx = md.x2 - md.x1;
                       const dy = md.y2 - md.y1;
                       const L = Math.hypot(dx, dy) || 1;
-                      const nx = -dy / L;
-                      const ny = dx / L;
-                      const signDir = panel.kind === 'M' ? 1 : -1;
+                      const mathSignDir = panel.kind === 'M' ? -1 : 1;
+                      const nx = (-dy / L) * mathSignDir;
+                      const ny = -(dx / L) * mathSignDir;
                       const denom =
                         panel.kind === 'N'
                           ? maxAmp.N
@@ -450,7 +451,7 @@ export function SvgDiagramCanvas({
 
                       const points = activeSamples.map((s) => {
                         const v = getVal(s) * animationFactor;
-                        const off = isColorTrussN && isDense ? 0 : (v / denom) * ampPx * signDir;
+                        const off = isColorTrussN && isDense ? 0 : (v / denom) * ampPx;
                         return {
                           px: toX(s.x) + nx * off,
                           py: toY(s.y) + ny * off,
@@ -500,7 +501,7 @@ export function SvgDiagramCanvas({
                       const markers = rawMarkers.filter((pt) => {
                         if (!isDense) return true;
                         if (memberPxLen < 32) return false;
-                        const labelSign = pt.val * signDir >= 0 ? 1 : -1;
+                        const labelSign = pt.val >= 0 ? 1 : -1;
                         const cxLabel = isColorTrussN ? pt.px : pt.px + nx * labelSign * 11;
                         const cyLabel = isColorTrussN ? pt.py : pt.py + ny * labelSign * 11;
                         const tooClose = placedForceLabels.some(
@@ -539,7 +540,7 @@ export function SvgDiagramCanvas({
                           {markers.map((pt, mi) => {
                             const dispVal =
                               panel.kind === 'M' ? pt.val * mMult : pt.val * fMult;
-                            const labelSign = pt.val * signDir >= 0 ? 1 : -1;
+                            const labelSign = pt.val >= 0 ? 1 : -1;
                             const lx = isColorTrussN
                               ? pt.px
                               : pt.px + nx * labelSign * (isDense ? 11 : 14);
@@ -547,7 +548,7 @@ export function SvgDiagramCanvas({
                               ? pt.py + 3
                               : pt.py +
                                 ny * labelSign * (isDense ? 11 : 14) +
-                                (Math.abs(ny) < 0.2 ? 4 : labelSign > 0 ? 6 : -2);
+                                (Math.abs(ny) < 0.2 ? 4 : ny * labelSign > 0 ? 6 : -2);
                             const nodeLabelY = toY(pt.s.y) - 14;
                             const ly =
                               !isDense &&
@@ -1007,14 +1008,18 @@ export function SvgDiagramCanvas({
                                 <g>
                                   <line
                                     x1={sx}
-                                    y1={sy + 36 + ryOffset}
+                                    y1={r.Ry >= 0 ? sy + 36 + ryOffset : sy + 16}
                                     x2={sx}
-                                    y2={sy + 16}
+                                    y2={r.Ry >= 0 ? sy + 16 : sy + 36 + ryOffset}
                                     stroke="#10B981"
                                     strokeWidth={2}
                                   />
                                   <polygon
-                                    points={`${sx},${sy + 16} ${sx - 4},${sy + 24} ${sx + 4},${sy + 24}`}
+                                    points={
+                                      r.Ry >= 0
+                                        ? `${sx},${sy + 16} ${sx - 4},${sy + 24} ${sx + 4},${sy + 24}`
+                                        : `${sx},${sy + 36 + ryOffset} ${sx - 4},${sy + 28 + ryOffset} ${sx + 4},${sy + 28 + ryOffset}`
+                                    }
                                     fill="#10B981"
                                   />
                                   <text
@@ -1061,18 +1066,45 @@ export function SvgDiagramCanvas({
                                   </text>
                                 </g>
                               )}
-                              {Math.abs(r.Mz) > 1e-3 && (
-                                <text
-                                  x={sx}
-                                  y={sy + 61 + ryOffset}
-                                  textAnchor="middle"
-                                  fontSize={tightSupports ? 8.5 : 10}
-                                  fontWeight={600}
-                                  className="fill-emerald-600 dark:fill-emerald-400 font-mono"
-                                >
-                                  M{shortRLabel}={(r.Mz * mMult * animationFactor).toFixed(2)}
-                                </text>
-                              )}
+                              {Math.abs(r.Mz) > 1e-3 && (() => {
+                                const rArc = 14;
+                                const isCw = r.Mz < 0;
+                                const aStart = isCw ? Math.PI * 1.15 : Math.PI * 1.85;
+                                const aEnd = isCw ? Math.PI * 2.55 : Math.PI * 0.45;
+                                const xS = sx + Math.cos(aStart) * rArc;
+                                const yS = sy + Math.sin(aStart) * rArc;
+                                const xE = sx + Math.cos(aEnd) * rArc;
+                                const yE = sy + Math.sin(aEnd) * rArc;
+                                const tang = isCw ? aEnd + Math.PI / 2 : aEnd - Math.PI / 2;
+                                const tx = Math.cos(tang);
+                                const ty = Math.sin(tang);
+                                const pxPerp = -ty;
+                                const pyPerp = tx;
+                                return (
+                                  <g>
+                                    <path
+                                      d={`M ${xS} ${yS} A ${rArc} ${rArc} 0 1 ${isCw ? 1 : 0} ${xE} ${yE}`}
+                                      fill="none"
+                                      stroke="#10B981"
+                                      strokeWidth={1.8}
+                                    />
+                                    <polygon
+                                      points={`${xE},${yE} ${xE - tx * 6 + pxPerp * 3},${yE - ty * 6 + pyPerp * 3} ${xE - tx * 6 - pxPerp * 3},${yE - ty * 6 - pyPerp * 3}`}
+                                      fill="#10B981"
+                                    />
+                                    <text
+                                      x={sx}
+                                      y={sy + 61 + ryOffset}
+                                      textAnchor="middle"
+                                      fontSize={tightSupports ? 8.5 : 10}
+                                      fontWeight={600}
+                                      className="fill-emerald-600 dark:fill-emerald-400 font-mono"
+                                    >
+                                      M{shortRLabel}={(r.Mz * mMult * animationFactor).toFixed(2)}
+                                    </text>
+                                  </g>
+                                );
+                              })()}
                             </g>
                           );
                         })}
@@ -1087,9 +1119,9 @@ export function SvgDiagramCanvas({
                           if (!n1 || !n2) return null;
                           const px = toX(n1.x + l.positionRatio * (n2.x - n1.x));
                           const py = toY(n1.y + l.positionRatio * (n2.y - n1.y));
-                          const rad = ((l.angleDeg ?? 90) * Math.PI) / 180;
-                          const ux = Math.cos(rad);
-                          const uy = Math.sin(rad); // angleDeg=0 -> (+1,0) right, +90 -> (0,+1) down (+y screen)
+                          const { ux: mathUx, uy: mathUy } = resolvePointLoadVector(l.magnitude, l.angleDeg ?? 90);
+                          const ux = mathUx;
+                          const uy = -mathUy; // convert Y-up math vector to screen Y-down
                           const arrowLen = Math.max(14, 38 * animationFactor);
                           const tipGap = 4;
                           const sxEnd = px - ux * tipGap;
@@ -1144,18 +1176,46 @@ export function SvgDiagramCanvas({
                           const n1 = model.nodes.find((n) => n.id === m.startNodeId);
                           const n2 = model.nodes.find((n) => n.id === m.endNodeId);
                           if (!n1 || !n2) return null;
+                          const mLen = Math.hypot(n2.x - n1.x, n2.y - n1.y) || 1;
+                          const cos = (n2.x - n1.x) / mLen;
+                          const sin = (n2.y - n1.y) / mLen;
+                          const { dirX, dirY } = getDistributedArrowVector(l.direction, 1, cos, sin);
+                          const sux = dirX;
+                          const suy = -dirY; // screen unit arrow direction
+                          const perpX = -suy;
+                          const perpY = sux;
+
                           const sx1 = toX(n1.x + l.startRatio * (n2.x - n1.x));
                           const sy1 = toY(n1.y + l.startRatio * (n2.y - n1.y));
                           const sx2 = toX(n1.x + l.endRatio * (n2.x - n1.x));
                           const sy2 = toY(n1.y + l.endRatio * (n2.y - n1.y));
-                          const isVerticalMember = Math.abs(sx2 - sx1) < 2 && Math.abs(sy2 - sy1) > 4;
-                          const h1 = (l.startMag > 0 ? 24 : 3) * animationFactor;
-                          const h2 = (l.endMag > 0 ? 24 : 3) * animationFactor;
-                          const ox1 = isVerticalMember ? sx1 - h1 : sx1;
-                          const oy1 = isVerticalMember ? sy1 : sy1 - h1;
-                          const ox2 = isVerticalMember ? sx2 - h2 : sx2;
-                          const oy2 = isVerticalMember ? sy2 : sy2 - h2;
+
+                          const maxAbsQ = Math.max(Math.abs(l.startMag), Math.abs(l.endMag), 1e-4);
+                          const maxH = 26;
+                          const h1 =
+                            (Math.abs(l.startMag) > 1e-4
+                              ? Math.max(8, (Math.abs(l.startMag) / maxAbsQ) * maxH)
+                              : 0) * animationFactor;
+                          const h2 =
+                            (Math.abs(l.endMag) > 1e-4
+                              ? Math.max(8, (Math.abs(l.endMag) / maxAbsQ) * maxH)
+                              : 0) * animationFactor;
+                          const sgn1 = l.startMag < 0 ? -1 : 1;
+                          const sgn2 = l.endMag < 0 ? -1 : 1;
+
+                          const ox1 = sx1 - sux * sgn1 * h1;
+                          const oy1 = sy1 - suy * sgn1 * h1;
+                          const ox2 = sx2 - sux * sgn2 * h2;
+                          const oy2 = sy2 - suy * sgn2 * h2;
                           const udlArrowCount = 6;
+                          const midSign = l.startMag + l.endMag < 0 ? -1 : 1;
+                          const outX = -sux * midSign;
+                          const outY = -suy * midSign;
+                          const lblX = (ox1 + ox2) / 2 + outX * 10;
+                          const lblY = (oy1 + oy2) / 2 + outY * 10 + (Math.abs(outY) < 0.35 ? 3.5 : outY > 0 ? 10 : -2);
+                          const lblAnchor: 'start' | 'middle' | 'end' =
+                            Math.abs(outX) > 0.55 ? (outX > 0 ? 'start' : 'end') : 'middle';
+
                           return (
                             <g key={l.id}>
                               <polygon
@@ -1167,46 +1227,48 @@ export function SvgDiagramCanvas({
                               />
                               {Array.from({ length: udlArrowCount }, (_, ai) => {
                                 const t = ai / (udlArrowCount - 1);
+                                const qAt = l.startMag + t * (l.endMag - l.startMag);
+                                if (Math.abs(qAt) <= 1e-4) return null;
+                                const sgn = qAt < 0 ? -1 : 1;
+                                const ah =
+                                  Math.max(8, (Math.abs(qAt) / maxAbsQ) * maxH) * animationFactor;
+                                if (ah < 6) return null;
                                 const ax = sx1 + t * (sx2 - sx1);
                                 const ay = sy1 + t * (sy2 - sy1);
-                                const ah = h1 + t * (h2 - h1);
-                                if (ah < 7) return null;
-                                if (isVerticalMember) {
-                                  return (
-                                    <g key={ai}>
-                                      <line x1={ax - ah} y1={ay} x2={ax - 2} y2={ay} stroke="#F59E0B" strokeWidth={1.25} />
-                                      <polygon points={`${ax - 1},${ay} ${ax - 7},${ay - 3} ${ax - 7},${ay + 3}`} fill="#F59E0B" />
-                                    </g>
-                                  );
-                                }
+                                const dxA = sux * sgn;
+                                const dyA = suy * sgn;
+                                const tailX = ax - dxA * ah;
+                                const tailY = ay - dyA * ah;
+                                const tipX = ax - dxA * 1.5;
+                                const tipY = ay - dyA * 1.5;
                                 return (
                                   <g key={ai}>
                                     <line
-                                      x1={ax}
-                                      y1={ay - ah}
-                                      x2={ax}
-                                      y2={ay - 2}
+                                      x1={tailX}
+                                      y1={tailY}
+                                      x2={tipX}
+                                      y2={tipY}
                                       stroke="#F59E0B"
                                       strokeWidth={1.25}
                                     />
                                     <polygon
-                                      points={`${ax},${ay - 1} ${ax - 3},${ay - 7} ${ax + 3},${ay - 7}`}
+                                      points={`${tipX},${tipY} ${tipX - dxA * 6 + perpX * 3},${tipY - dyA * 6 + perpY * 3} ${tipX - dxA * 6 - perpX * 3},${tipY - dyA * 6 - perpY * 3}`}
                                       fill="#F59E0B"
                                     />
                                   </g>
                                 );
                               })}
                               <text
-                                x={isVerticalMember ? Math.min(ox1, ox2) - 8 : (sx1 + sx2) / 2}
-                                y={isVerticalMember ? (sy1 + sy2) / 2 + 4 : Math.min(oy1, oy2) - 6}
-                                textAnchor={isVerticalMember ? 'end' : 'middle'}
+                                x={lblX}
+                                y={lblY}
+                                textAnchor={lblAnchor}
                                 fontSize={10}
                                 fontWeight={700}
                                 className="fill-amber-600 dark:fill-amber-400 font-mono"
                               >
-                                {l.startMag === l.endMag
-                                  ? `q=${((l.startMag * fMult) / lMult).toFixed(1)} ${forceUnit}/${lengthUnit}`
-                                  : `q=${l.startMag}..${l.endMag}`}
+                                {Math.abs(l.startMag - l.endMag) < 1e-4
+                                  ? `q=${((Math.abs(l.startMag) * fMult) / lMult).toFixed(1)} ${forceUnit}/${lengthUnit}`
+                                  : `q=${Math.abs(l.startMag)}..${Math.abs(l.endMag)}`}
                               </text>
                             </g>
                           );

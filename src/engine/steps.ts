@@ -1,4 +1,9 @@
 import type { AnalysisResult, SolutionStep, StructuralModel } from './types';
+import {
+  formatDistributedDirectionLabel,
+  resolveDistributedLoadVector,
+  resolvePointLoadVector,
+} from './loadVectors';
 
 function f2(v: number): string {
   return Math.abs(v) < 1e-4 ? '0.00' : v.toFixed(2);
@@ -89,9 +94,7 @@ export function extractManualEquivalentLoads(model: StructuralModel): ManualEqui
       const r = Math.max(0, Math.min(1, load.positionRatio));
       const xBar = n1.x + r * (n2.x - n1.x);
       const yBar = n1.y + r * (n2.y - n1.y);
-      const rad = (load.angleDeg * Math.PI) / 180;
-      const fx = load.magnitude * Math.cos(rad);
-      const fy = -load.magnitude * Math.sin(rad);
+      const { fx, fy } = resolvePointLoadVector(load.magnitude, load.angleDeg);
       const L = Math.hypot(n2.x - n1.x, n2.y - n1.y);
       out.push({
         id: load.id,
@@ -104,8 +107,8 @@ export function extractManualEquivalentLoads(model: StructuralModel): ManualEqui
         mz: 0,
         xBar,
         yBar,
-        detailFormula: `P = ${f2(load.magnitude)} kN pd x_lokal = ${f2(r * L)} m (x=${f2(xBar)} m, y=${f2(yBar)} m)`,
-        detailLatex: `P = ${f2(load.magnitude)}\\text{ kN pada } x_{\\text{lokal}} = ${f2(r * L)}\\text{ m } (x=${f2(xBar)}\\text{ m},\\; y=${f2(yBar)}\\text{ m})`,
+        detailFormula: `P = ${f2(load.magnitude)} kN (sudut ${load.angleDeg}°) pd x_lokal = ${f2(r * L)} m -> Fx=${f2(fx)} kN, Fy=${f2(fy)} kN di (${f2(xBar)}, ${f2(yBar)}) m`,
+        detailLatex: `P = ${f2(load.magnitude)}\\text{ kN } (${load.angleDeg}^\\circ)\\text{ pd } x_{\\text{lokal}} = ${f2(r * L)}\\text{ m} \\Rightarrow F_x=${f2(fx)},\\; F_y=${f2(fy)}\\text{ kN di } (${f2(xBar)},\\; ${f2(yBar)})\\text{ m}`,
       });
     } else if (load.type === 'distributed') {
       const m = memberMap.get(load.memberId);
@@ -114,6 +117,8 @@ export function extractManualEquivalentLoads(model: StructuralModel): ManualEqui
       const n2 = nodeMap.get(m.endNodeId);
       if (!n1 || !n2) continue;
       const L = Math.hypot(n2.x - n1.x, n2.y - n1.y);
+      const cos = (n2.x - n1.x) / (L || 1);
+      const sin = (n2.y - n1.y) / (L || 1);
       const rs = Math.min(load.startRatio, load.endRatio);
       const re = Math.max(load.startRatio, load.endRatio);
       const qS = load.startRatio <= load.endRatio ? load.startMag : load.endMag;
@@ -127,25 +132,27 @@ export function extractManualEquivalentLoads(model: StructuralModel): ManualEqui
       const rCentroid = rs + (L > 1e-6 ? localCentroidFromStart / L : 0);
       const xBar = n1.x + rCentroid * (n2.x - n1.x);
       const yBar = n1.y + rCentroid * (n2.y - n1.y);
+      const { qx: totalFx, qy: totalFy } = resolveDistributedLoadVector(load.direction, totalQ, cos, sin);
+      const dirLabel = formatDistributedDirectionLabel(load.direction);
       out.push({
         id: load.id,
         label: load.label || `Q_ekiv = ${f2(totalQ)} kN`,
         memberOrNodeLabel: m.label,
         sourceType: 'distributed',
-        fx: 0,
-        fy: -totalQ,
-        downwardFy: totalQ,
+        fx: totalFx,
+        fy: totalFy,
+        downwardFy: -totalFy,
         mz: 0,
         xBar,
         yBar,
         detailFormula:
           Math.abs(qS - qE) < 1e-4
-            ? `Q_ekiv = ${f2(qS)} × ${f2(Lq)} = ${f2(totalQ)} kN di x̄ = ${f2(xBar)} m`
-            : `Q_ekiv = 1/2 × (${f2(qS)} + ${f2(qE)}) × ${f2(Lq)} = ${f2(totalQ)} kN di x̄ = ${f2(xBar)} m`,
+            ? `Q_ekiv = ${f2(qS)} × ${f2(Lq)} = ${f2(totalQ)} kN (${dirLabel}) -> Fx=${f2(totalFx)}, Fy=${f2(totalFy)} kN di (${f2(xBar)}, ${f2(yBar)}) m`
+            : `Q_ekiv = 1/2 × (${f2(qS)} + ${f2(qE)}) × ${f2(Lq)} = ${f2(totalQ)} kN (${dirLabel}) -> Fx=${f2(totalFx)}, Fy=${f2(totalFy)} kN di (${f2(xBar)}, ${f2(yBar)}) m`,
         detailLatex:
           Math.abs(qS - qE) < 1e-4
-            ? `Q_{\\text{ekiv}} = ${f2(qS)} \\times ${f2(Lq)} = ${f2(totalQ)}\\text{ kN di } \\bar{x} = ${f2(xBar)}\\text{ m}`
-            : `Q_{\\text{ekiv}} = \\frac{1}{2}(${f2(qS)} + ${f2(qE)}) \\times ${f2(Lq)} = ${f2(totalQ)}\\text{ kN di } \\bar{x} = ${f2(xBar)}\\text{ m}`,
+            ? `Q_{\\text{ekiv}} = ${f2(qS)} \\times ${f2(Lq)} = ${f2(totalQ)}\\text{ kN } \\Rightarrow F_x=${f2(totalFx)},\\; F_y=${f2(totalFy)}\\text{ kN di } (${f2(xBar)},\\; ${f2(yBar)})\\text{ m}`
+            : `Q_{\\text{ekiv}} = \\frac{1}{2}(${f2(qS)} + ${f2(qE)}) \\times ${f2(Lq)} = ${f2(totalQ)}\\text{ kN } \\Rightarrow F_x=${f2(totalFx)},\\; F_y=${f2(totalFy)}\\text{ kN di } (${f2(xBar)},\\; ${f2(yBar)})\\text{ m}`,
       });
     } else if (load.type === 'moment') {
       const m = memberMap.get(load.memberId);
@@ -209,6 +216,7 @@ export function buildManualSegments(
 
     const L = md.length;
     const cos = (n2.x - n1.x) / (L || 1);
+    const sin = (n2.y - n1.y) / (L || 1);
     const memberLoads = model.loads.filter(
       (l) => l.type !== 'nodal' && l.memberId === member.id
     );
@@ -233,7 +241,7 @@ export function buildManualSegments(
     cleanR[cleanR.length - 1] = 1;
 
     const getQPerpAtRatio = (r: number): number => {
-      let qGlobalY = 0;
+      let qPerpTotal = 0;
       for (const l of memberLoads) {
         if (l.type !== 'distributed') continue;
         const rs = Math.min(l.startRatio, l.endRatio);
@@ -243,9 +251,10 @@ export function buildManualSegments(
         const qS = l.startRatio <= l.endRatio ? l.startMag : l.endMag;
         const qE = l.startRatio <= l.endRatio ? l.endMag : l.startMag;
         const t = Math.max(0, Math.min(1, (r - rs) / (re - rs)));
-        qGlobalY += qS + (qE - qS) * t;
+        const qVal = qS + (qE - qS) * t;
+        qPerpTotal += resolveDistributedLoadVector(l.direction, qVal, cos, sin).qPerp;
       }
-      return qGlobalY * cos;
+      return qPerpTotal;
     };
 
     for (let i = 0; i < cleanR.length - 1; i++) {
@@ -511,8 +520,11 @@ export function generateSolutionSteps(
 
   // Build explicit step-7 & step-8 manual equilibrium arithmetic
   const supportReactions = res.reactions.filter((r) => r.support !== 'none');
-  const pivotSupport = supportReactions[0];
-  const otherSupports = supportReactions.slice(1);
+  // Choose the pin support as moment pivot whenever solving a pin + roller determinate frame/beam
+  const pinIdx = supportReactions.findIndex((r) => r.support === 'pin');
+  const pivotSupport =
+    supportReactions.length === 2 && pinIdx >= 0 ? supportReactions[pinIdx] : supportReactions[0];
+  const otherSupports = supportReactions.filter((r) => r !== pivotSupport);
   const totalDownwardLoads = eqLoads.reduce((s, l) => s + l.downwardFy, 0);
   const totalRightLoads = eqLoads.reduce((s, l) => s + l.fx, 0);
 
@@ -545,36 +557,41 @@ export function generateSolutionSteps(
   }
 
   const manualReactionLatex: string[] = [];
-  if (pivotSupport && res.determinacy.degree === 0 && supportReactions.length === 2) {
-    const second = otherSupports[0];
+  const second = otherSupports[0];
+  if (
+    pivotSupport &&
+    second &&
+    res.determinacy.degree === 0 &&
+    supportReactions.length === 2 &&
+    second.support === 'roller' &&
+    Math.abs(second.x - pivotSupport.x) > 1e-4
+  ) {
     const spanAB = second.x - pivotSupport.x;
-    if (Math.abs(spanAB) > 1e-4) {
-      manualReactionLatex.push(
-        `\\sum M_{${escapeTex(pivotSupport.label)}} = 0 \\implies ${momentTermsAboutPivot.join(' + ') || '0'} - R_{${escapeTex(second.label)}y} \\cdot ${f2(spanAB)} = 0`
-      );
-      manualReactionLatex.push(
-        `R_{${escapeTex(second.label)}y} = \\frac{${momentNumericProducts.join(' + ') || '0'}}{${f2(spanAB)}} = \\frac{${f2(sumLoadMomentCWAboutPivot)}}{${f2(spanAB)}} = ${f2(second.Ry)}\\text{ kN}`
-      );
-      manualReactionLatex.push(
-        `\\sum F_y = 0 \\implies R_{${escapeTex(pivotSupport.label)}y} + R_{${escapeTex(second.label)}y} - (${f2(totalDownwardLoads)}) = 0 \\implies R_{${escapeTex(pivotSupport.label)}y} = ${f2(totalDownwardLoads)} - ${f2(second.Ry)} = ${f2(pivotSupport.Ry)}\\text{ kN}`
-      );
-      manualReactionLatex.push(
-        `\\sum F_x = 0 \\implies R_{${escapeTex(pivotSupport.label)}x} + (${f2(totalRightLoads)}) = 0 \\implies R_{${escapeTex(pivotSupport.label)}x} = ${f2(pivotSupport.Rx)}\\text{ kN}`
-      );
-    }
+    manualReactionLatex.push(
+      `\\sum M_{${escapeTex(pivotSupport.label)}} = 0 \\implies ${momentTermsAboutPivot.join(' + ') || '0'} - R_{${escapeTex(second.label)}y} \\cdot ${f2(spanAB)} = 0`
+    );
+    manualReactionLatex.push(
+      `R_{${escapeTex(second.label)}y} = \\frac{${momentNumericProducts.join(' + ') || '0'}}{${f2(spanAB)}} = \\frac{${f2(sumLoadMomentCWAboutPivot)}}{${f2(spanAB)}} = ${f2(second.Ry)}\\text{ kN}`
+    );
+    manualReactionLatex.push(
+      `\\sum F_y = 0 \\implies R_{${escapeTex(pivotSupport.label)}y} + R_{${escapeTex(second.label)}y} - (${f2(totalDownwardLoads)}) = 0 \\implies R_{${escapeTex(pivotSupport.label)}y} = ${f2(totalDownwardLoads)} - (${f2(second.Ry)}) = ${f2(pivotSupport.Ry)}\\text{ kN}`
+    );
+    manualReactionLatex.push(
+      `\\sum F_x = 0 \\implies R_{${escapeTex(pivotSupport.label)}x} + (${f2(totalRightLoads)}) = 0 \\implies R_{${escapeTex(pivotSupport.label)}x} = ${f2(pivotSupport.Rx)}\\text{ kN}`
+    );
   } else if (pivotSupport && pivotSupport.support === 'fixed' && supportReactions.length === 1) {
     // Cantilever exact hand equations
     manualReactionLatex.push(
-      `\\sum F_y = 0 \\implies R_{${escapeTex(pivotSupport.label)}y} = \\sum F_{y,\\text{beban}} = ${eqLoads.filter((l) => Math.abs(l.downwardFy) > 1e-4).map((l) => f2(l.downwardFy)).join(' + ') || '0.00'} = ${f2(pivotSupport.Ry)}\\text{ kN}`
+      `\\sum F_y = 0 \\implies R_{${escapeTex(pivotSupport.label)}y} = \\sum F_{y,\\text{beban ke bawah}} = ${eqLoads.filter((l) => Math.abs(l.downwardFy) > 1e-4).map((l) => f2(l.downwardFy)).join(' + ') || '0.00'} = ${f2(pivotSupport.Ry)}\\text{ kN}`
     );
     manualReactionLatex.push(
       `\\sum M_{${escapeTex(pivotSupport.label)}} = 0 \\implies M_{${escapeTex(pivotSupport.label)}} = ${momentTermsAboutPivot.join(' + ') || '0'} = ${f2(pivotSupport.Mz)}\\text{ kNm}`
     );
     manualReactionLatex.push(
-      `\\sum F_x = 0 \\implies R_{${escapeTex(pivotSupport.label)}x} = ${f2(pivotSupport.Rx)}\\text{ kN}`
+      `\\sum F_x = 0 \\implies R_{${escapeTex(pivotSupport.label)}x} + (${f2(totalRightLoads)}) = 0 \\implies R_{${escapeTex(pivotSupport.label)}x} = ${f2(pivotSupport.Rx)}\\text{ kN}`
     );
   } else {
-    // Indeterminate continuous beam or 2D frame/truss
+    // Indeterminate continuous beam or general 2D frame/truss
     if (res.determinacy.degree > 0) {
       manualReactionLatex.push(
         `\\text{Struktur Statis Tak Tentu (derajat } ${res.determinacy.degree}\\text{): } [K_{ff}]\\{u_f\\} = \\{F_f\\},\\; k = \\frac{4EI}{L}`
@@ -630,7 +647,7 @@ export function generateSolutionSteps(
         `L_{\\text{total}} = ${f2(totalSpan)}\\text{ m},\\; E = ${E}\\text{ GPa},\\; A = ${A}\\text{ cm}^2,\\; I = ${I}\\text{ cm}^4,\\; EI = ${f2(EI_kNm2)}\\text{ kNm}^2`,
         ...eqLoads.slice(0, 6).map((l) => l.detailLatex),
       ],
-      resultSummary: `Tumpuan: ${supportSummary}. Total beban vertikal ΣFy_beban = ${f2(totalDownwardLoads)} kN (ke bawah).`,
+      resultSummary: `Tumpuan: ${supportSummary}. Total beban vertikal ΣFy_beban = ${f2(totalDownwardLoads)} kN (ke bawah), horizontal ΣFx_beban = ${f2(totalRightLoads)} kN.`,
     },
     {
       number: 3,
