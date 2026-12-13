@@ -229,8 +229,12 @@ export function AnalysisLabDiagrams({
               }}
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold transition-colors"
             >
-              {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              {isPlaying ? 'Pause Animasi' : 'Play Animasi 2D/3D'}
+              <span key={isPlaying ? 'pause-icon' : 'play-icon'} className="inline-flex">
+                {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              </span>
+              <span className="notranslate">
+                {isPlaying ? 'Pause Animasi' : 'Play Animasi 2D/3D'}
+              </span>
             </button>
             <button
               type="button"
@@ -330,14 +334,11 @@ export function AnalysisLabDiagrams({
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#080D18] border border-slate-200/70 dark:border-slate-800 text-xs">
           <span className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300">
             <Activity className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
-            {phaseNarrative}
+            <span>{phaseNarrative}</span>
           </span>
           {wavefrontSample && (
-            <span className="font-mono font-semibold text-cyan-600 dark:text-cyan-400">
-              Front x={(wavefrontSample.x * lMult).toFixed(2)} {lengthUnit} · N=
-              {(wavefrontSample.N * fMult * animFactor).toFixed(2)} {forceUnit} · Q=
-              {(wavefrontSample.Q * fMult * animFactor).toFixed(2)} {forceUnit} · M=
-              {(wavefrontSample.M * mMult * animFactor).toFixed(2)} {forceUnit}·{lengthUnit}
+            <span className="font-mono font-semibold text-cyan-600 dark:text-cyan-400 notranslate">
+              {`Front x=${(wavefrontSample.x * lMult).toFixed(2)} ${lengthUnit} · N=${(wavefrontSample.N * fMult * animFactor).toFixed(2)} ${forceUnit} · Q=${(wavefrontSample.Q * fMult * animFactor).toFixed(2)} ${forceUnit} · M=${(wavefrontSample.M * mMult * animFactor).toFixed(2)} ${forceUnit}·${lengthUnit}`}
             </span>
           )}
         </div>

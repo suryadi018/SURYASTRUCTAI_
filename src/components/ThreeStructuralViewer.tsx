@@ -930,8 +930,8 @@ export function ThreeStructuralViewer({
         className="w-full h-full"
         data-testid="three-structural-canvas"
       />
-      <div className="absolute top-3 left-3 px-3 py-1.5 rounded-lg bg-slate-900/90 text-slate-100 text-xs font-mono border border-slate-700 pointer-events-none">
-        3D {FIELD_BADGE_LABELS[contourField]} · Drag putar · Scroll zoom
+      <div className="absolute top-3 left-3 px-3 py-1.5 rounded-lg bg-slate-900/90 text-slate-100 text-xs font-mono border border-slate-700 pointer-events-none notranslate">
+        {`3D ${FIELD_BADGE_LABELS[contourField]} · Drag putar · Scroll zoom`}
       </div>
       <button
         type="button"

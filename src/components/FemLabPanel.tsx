@@ -508,8 +508,8 @@ export function FemLabPanel({
             <span className="font-semibold text-cyan-600 dark:text-cyan-400">
               {activeMeta.shortTitle}
             </span>
-            <span className="font-mono text-slate-500">
-              Puncak Terhitung: {activeInsight.valueText} · {activeInsight.locationText}
+            <span className="font-mono text-slate-500 notranslate">
+              {`Puncak Terhitung: ${activeInsight.valueText} · ${activeInsight.locationText}`}
             </span>
           </div>
           <svg
@@ -828,7 +828,7 @@ export function FemLabPanel({
               }`}
             >
               <Repeat className="w-3.5 h-3.5" />
-              {autoCycle ? 'Putar Berurutan 5 Mode: Aktif' : 'Putar Semua 5 Mode Otomatis'}
+              <span>{autoCycle ? 'Putar Berurutan 5 Mode: Aktif' : 'Putar Semua 5 Mode Otomatis'}</span>
             </button>
           </div>
 
@@ -853,8 +853,10 @@ export function FemLabPanel({
               aria-label={isPlaying ? 'Pause Animation' : 'Play Animation'}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-cyan-500 text-slate-950 text-xs font-bold"
             >
-              {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              {isPlaying ? 'Pause' : 'Play'}
+              <span key={isPlaying ? 'fem-pause' : 'fem-play'} className="inline-flex">
+                {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              </span>
+              <span className="notranslate">{isPlaying ? 'Pause' : 'Play'}</span>
             </button>
             <button
               type="button"

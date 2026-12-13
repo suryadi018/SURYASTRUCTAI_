@@ -119,13 +119,22 @@ class AppErrorBoundary extends React.Component<
           <div className="max-w-md p-6 rounded-xl border border-rose-500/40 bg-slate-900 space-y-3">
             <h1 className="text-lg font-bold text-rose-400">Terjadi Kesalahan Aplikasi</h1>
             <p className="text-sm text-slate-300">{this.state.message}</p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="px-4 py-2 rounded-lg bg-cyan-500 text-slate-950 text-xs font-bold"
-            >
-              Muat Ulang Halaman
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => this.setState({ hasError: false, message: '' })}
+                className="px-4 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-200 text-xs font-semibold"
+              >
+                Lanjutkan Sesi
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-4 py-2 rounded-lg bg-cyan-500 text-slate-950 text-xs font-bold"
+              >
+                Muat Ulang Halaman
+              </button>
+            </div>
           </div>
         </div>
       );
@@ -744,7 +753,9 @@ export default function App() {
                   aria-label="Ganti Tema Terang atau Gelap"
                   className="p-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
                 >
-                  {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-blue-600" />}
+                  <span key={isDark ? 'theme-sun' : 'theme-moon'} className="inline-flex">
+                    {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-blue-600" />}
+                  </span>
                 </button>
                 <button
                   type="button"

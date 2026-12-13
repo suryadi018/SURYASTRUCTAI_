@@ -237,7 +237,7 @@ export function AccessGateModal({
                 className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-3.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-bold text-sm transition-colors shadow-lg shadow-cyan-500/15"
               >
                 <LogIn className="w-4 h-4" />
-                {signingIn ? 'Membuka Google Login...' : 'Masuk dengan Google (Wajib)'}
+                <span>{signingIn ? 'Membuka Google Login...' : 'Masuk dengan Google (Wajib)'}</span>
               </button>
 
               {authError && (
