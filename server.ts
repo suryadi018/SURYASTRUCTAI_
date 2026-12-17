@@ -27,24 +27,30 @@ setGeminiTransport(async ({ model, contents, config }) => {
       },
     },
   });
-  const response = await ai.models.generateContent({
-    model,
-    contents,
-    config: config
-      ? {
-          systemInstruction: config.systemInstruction,
-          responseMimeType: config.responseMimeType,
-          responseSchema: config.responseSchema as Record<string, Type> | undefined,
-          thinkingConfig: config.thinkingConfig?.thinkingLevel
-            ? {
-                thinkingLevel:
-                  ThinkingLevel[config.thinkingConfig.thinkingLevel as keyof typeof ThinkingLevel] ||
-                  ThinkingLevel.HIGH,
-              }
-            : undefined,
-        }
-      : undefined,
-  });
+  const timeoutMs = model === 'gemini-4-hydrogen' ? 28_000 : 40_000;
+  const response = await Promise.race([
+    ai.models.generateContent({
+      model,
+      contents,
+      config: config
+        ? {
+            systemInstruction: config.systemInstruction,
+            responseMimeType: config.responseMimeType,
+            responseSchema: config.responseSchema as Record<string, Type> | undefined,
+            thinkingConfig: config.thinkingConfig?.thinkingLevel
+              ? {
+                  thinkingLevel:
+                    ThinkingLevel[config.thinkingConfig.thinkingLevel as keyof typeof ThinkingLevel] ||
+                    ThinkingLevel.HIGH,
+                }
+              : undefined,
+          }
+        : undefined,
+    }),
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error(`Gemini request timeout after ${timeoutMs}ms`)), timeoutMs)
+    ),
+  ]);
   return { text: response.text };
 });
 

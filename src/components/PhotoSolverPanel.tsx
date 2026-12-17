@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Upload,
   Camera,
@@ -20,7 +20,13 @@ import type {
   StructuralNode,
   SupportType,
 } from '../engine/types';
-import { formatDistributedDirectionLabel } from '../engine/loadVectors';
+import {
+  angleDegFromDirection,
+  formatDistributedDirectionLabel,
+  getDistributedArrowVector,
+  resolvePointLoadVector,
+} from '../engine/loadVectors';
+import { solveStructure } from '../engine/solver';
 import { SAMPLE_MODELS } from '../engine/presets';
 
 interface PhotoSolverPanelProps {
@@ -84,6 +90,8 @@ export function PhotoSolverPanel({
   const [clarification, setClarification] = useState<string | null>(
     model.clarificationNeeded || null
   );
+  const [serverAuditWarnings, setServerAuditWarnings] = useState<string[]>([]);
+  const [recognitionHint, setRecognitionHint] = useState<string | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
@@ -94,6 +102,7 @@ export function PhotoSolverPanel({
   const handleFile = (file: File) => {
     setAiError(null);
     setClarification(null);
+    setServerAuditWarnings([]);
     setAutoDescription('');
     setAiClassifiedBadge(false);
     const reader = new FileReader();
@@ -102,7 +111,7 @@ export function PhotoSolverPanel({
       if (file.type.startsWith('image/')) {
         const img = new Image();
         img.onload = () => {
-          const maxDim = 1600;
+          const maxDim = 1800;
           const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
           const targetW = Math.round(img.width * scale);
           const targetH = Math.round(img.height * scale);
@@ -191,6 +200,7 @@ export function PhotoSolverPanel({
       setUploadedMime('image/jpeg');
       setAutoDescription('');
       setAiClassifiedBadge(false);
+      setServerAuditWarnings([]);
       closeCamera();
       void runAiRecognition(dataUrl, 'image/jpeg', '');
       return;
@@ -201,7 +211,8 @@ export function PhotoSolverPanel({
   const runAiRecognition = async (
     overrideImage?: string | null,
     overrideMime?: string,
-    overrideText?: string
+    overrideText?: string,
+    bypassCache = false
   ) => {
     const activeImage = overrideImage !== undefined ? overrideImage : uploadedPreview;
     const activeMime = overrideMime ?? uploadedMime;
@@ -215,17 +226,34 @@ export function PhotoSolverPanel({
     setIsRecognizing(true);
     setAiError(null);
     setClarification(null);
+    setServerAuditWarnings([]);
+    setRecognitionHint(null);
     try {
-      const res = await fetch('/api/ai/recognize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: activeImage || undefined,
-          mimeType: activeImage ? activeMime : undefined,
-          problemText: activeText,
-        }),
-      });
-      const rawText = await res.text();
+      const sendRecognizeRequest = async () => {
+        const res = await fetch('/api/ai/recognize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageBase64: activeImage || undefined,
+            mimeType: activeImage ? activeMime : undefined,
+            problemText: activeText,
+            bypassCache,
+          }),
+        });
+        const rawText = await res.text();
+        return { res, rawText };
+      };
+
+      let { res, rawText } = await sendRecognizeRequest();
+      const retryDelays = [1800, 3000];
+      for (let retryIdx = 0; retryIdx < retryDelays.length && [429, 503, 504].includes(res.status); retryIdx += 1) {
+        setRecognitionHint(
+          `Jalur AI sedang padat sesaat. Mengalihkan ke jalur cadangan secara otomatis (percobaan ${retryIdx + 2}/${retryDelays.length + 1})...`
+        );
+        await new Promise((r) => setTimeout(r, retryDelays[retryIdx]));
+        ({ res, rawText } = await sendRecognizeRequest());
+      }
+
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       let data: any = {};
       try {
@@ -270,6 +298,11 @@ export function PhotoSolverPanel({
 
       if (data.clarificationNeeded) {
         setClarification(String(data.clarificationNeeded));
+      }
+      if (Array.isArray(data.auditWarnings)) {
+        setServerAuditWarnings(
+          data.auditWarnings.map((w: unknown) => String(w)).filter(Boolean)
+        );
       }
 
       const nodes: StructuralNode[] = (data.nodes || []).map((n: StructuralNode) => ({
@@ -385,6 +418,7 @@ export function PhotoSolverPanel({
       setAiError(err instanceof Error ? err.message : 'Terjadi kesalahan saat membaca soal.');
     } finally {
       setIsRecognizing(false);
+      setRecognitionHint(null);
     }
   };
 
@@ -401,6 +435,118 @@ export function PhotoSolverPanel({
   };
 
   const displayedDescription = autoDescription || (uploadedPreview ? '' : model.problemText);
+
+  const topologyHealth = useMemo(() => {
+    const degreeMap = new Map<string, number>();
+    for (const n of model.nodes) {
+      degreeMap.set(n.id, 0);
+    }
+    const adj = new Map<string, string[]>();
+    for (const n of model.nodes) adj.set(n.id, []);
+    for (const m of model.members) {
+      if (degreeMap.has(m.startNodeId) && degreeMap.has(m.endNodeId)) {
+        degreeMap.set(m.startNodeId, (degreeMap.get(m.startNodeId) ?? 0) + 1);
+        degreeMap.set(m.endNodeId, (degreeMap.get(m.endNodeId) ?? 0) + 1);
+        adj.get(m.startNodeId)?.push(m.endNodeId);
+        adj.get(m.endNodeId)?.push(m.startNodeId);
+      }
+    }
+    const isolatedNodes = model.nodes.filter((n) => (degreeMap.get(n.id) ?? 0) === 0);
+
+    const visited = new Set<string>();
+    let componentCount = 0;
+    for (const n of model.nodes) {
+      if (visited.has(n.id)) continue;
+      componentCount += 1;
+      const queue = [n.id];
+      visited.add(n.id);
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        for (const nxt of adj.get(cur) || []) {
+          if (!visited.has(nxt)) {
+            visited.add(nxt);
+            queue.push(nxt);
+          }
+        }
+      }
+    }
+
+    const previewSolve = solveStructure(model);
+    const issues: string[] = [];
+    if (isolatedNodes.length > 0) {
+      const sampleLabels = isolatedNodes
+        .slice(0, 6)
+        .map((n) => n.label)
+        .join(', ');
+      issues.push(
+        `Ditemukan ${isolatedNodes.length} simpul yang belum terhubung ke elemen batang (${sampleLabels}${isolatedNodes.length > 6 ? ', ...' : ''}).`
+      );
+    }
+    if (componentCount > 1 && isolatedNodes.length === 0) {
+      issues.push(
+        `Struktur terpecah menjadi ${componentCount} bagian terpisah sehingga gaya tidak dapat mengalir ke seluruh tumpuan.`
+      );
+    }
+    if (!previewSolve.valid) {
+      const solverMsg =
+        previewSolve.instability?.reasons?.[0] ||
+        previewSolve.error ||
+        'Model struktur belum stabil secara kinematis (matriks kekakuan singular).';
+      issues.push(solverMsg);
+    }
+    for (const w of serverAuditWarnings) {
+      if (!issues.some((existing) => existing === w)) {
+        issues.push(w);
+      }
+    }
+
+    return {
+      degreeMap,
+      isolatedNodes,
+      componentCount,
+      previewSolve,
+      issues,
+      hasBlockingIssue:
+        isolatedNodes.length > 0 || componentCount > 1 || !previewSolve.valid,
+    };
+  }, [model, serverAuditWarnings]);
+
+  const wireframeGeometry = useMemo(() => {
+    const W = 640;
+    const H = 270;
+    const padX = 56;
+    const padTop = 44;
+    const padBottom = 46;
+    if (model.nodes.length === 0) {
+      return { W, H, nodes: [], members: [], toX: () => W / 2, toY: () => H / 2, isDense: false };
+    }
+    const xs = model.nodes.map((n) => n.x);
+    const ys = model.nodes.map((n) => n.y);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    const spanX = Math.max(0.01, maxX - minX);
+    const spanY = maxY - minY;
+    const availW = W - padX * 2;
+    const availH = H - padTop - padBottom;
+    const scale =
+      spanY < 0.01 ? availW / spanX : Math.min(availW / spanX, availH / spanY);
+    const drawnW = spanX * scale;
+    const drawnH = spanY * scale;
+    const offsetX = padX + (availW - drawnW) / 2;
+    const offsetY = padTop + (availH - drawnH) / 2;
+    const toX = (x: number) => offsetX + (x - minX) * scale;
+    const toY = (y: number) =>
+      spanY < 0.01 ? H / 2 : offsetY + (maxY - y) * scale;
+    return {
+      W,
+      H,
+      toX,
+      toY,
+      isDense: model.nodes.length > 14 || model.members.length > 20,
+    };
+  }, [model]);
 
   return (
     <div className="space-y-6">
@@ -474,7 +620,7 @@ export function PhotoSolverPanel({
                   </button>
                   <button
                     type="button"
-                    onClick={() => runAiRecognition(uploadedPreview, uploadedMime, '')}
+                    onClick={() => runAiRecognition(uploadedPreview, uploadedMime, '', true)}
                     disabled={isRecognizing}
                     className="inline-flex items-center gap-1.5 text-xs text-blue-600 dark:text-blue-400 hover:underline font-medium"
                   >
@@ -487,6 +633,7 @@ export function PhotoSolverPanel({
                       setAutoDescription('');
                       setAiClassifiedBadge(false);
                       setClarification(null);
+                      setServerAuditWarnings([]);
                       setAiError(null);
                     }}
                     className="inline-flex items-center gap-1.5 text-xs text-rose-500 hover:text-rose-400 font-medium"
@@ -570,7 +717,10 @@ export function PhotoSolverPanel({
               {isRecognizing ? (
                 <span className="inline-flex items-center gap-2 text-cyan-600 dark:text-cyan-400 text-xs font-medium">
                   <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  AI sedang membaca teks, dimensi, tumpuan, dan beban dari foto soal Anda...
+                  <span>
+                    {recognitionHint ||
+                      'AI sedang membaca teks, dimensi, tumpuan, dan beban dari foto soal Anda...'}
+                  </span>
                 </span>
               ) : displayedDescription ? (
                 displayedDescription
@@ -618,6 +768,7 @@ export function PhotoSolverPanel({
                       setAutoDescription(preset.problemText);
                       setAiClassifiedBadge(false);
                       setClarification(null);
+                      setServerAuditWarnings([]);
                       setAiError(null);
                     }}
                     className={`px-2.5 py-1 text-xs rounded-md border transition-colors text-left ${
@@ -700,13 +851,15 @@ export function PhotoSolverPanel({
           )}
 
           {isRecognizing ? (
-            <div className="flex-1 flex flex-col items-center justify-center py-14 px-6 rounded-xl border border-cyan-500/30 bg-cyan-500/5 text-center space-y-3">
+            <div className="flex-1 flex flex-col items-center justify-center py-14 px-6 rounded-xl border border-cyan-500/30 bg-cyan-500/5 text-center space-y-3 relative overflow-hidden">
+              <div className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-cyan-400/10 to-transparent animate-scan-sweep" />
               <Loader2 className="w-8 h-8 text-cyan-500 animate-spin" />
               <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Merekonstruksi Model Struktur Secara Otomatis...
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md">
-                AI sedang mengekstrak judul soal, jenis struktur, koordinat simpul, jenis tumpuan, panjang bentang, dan seluruh pembebanan langsung dari foto.
+                {recognitionHint ||
+                  'AI sedang mengekstrak judul soal, jenis struktur, koordinat simpul, jenis tumpuan, panjang bentang, dan seluruh pembebanan langsung dari foto.'}
               </p>
             </div>
           ) : (
@@ -744,6 +897,372 @@ export function PhotoSolverPanel({
                 </div>
               </div>
 
+              {/* Topology / Stability Audit Alert */}
+              {topologyHealth.issues.length > 0 && (
+                <div className="p-3.5 rounded-xl border border-amber-500/45 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 space-y-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+                      <div>
+                        <p className="font-semibold">
+                          Peringatan Verifikasi Geometri &amp; Kestabilan Model
+                        </p>
+                        <ul className="mt-1 space-y-0.5 list-disc list-inside text-[11px] opacity-90">
+                          {topologyHealth.issues.map((issue, idx) => (
+                            <li key={idx}>{issue}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                    {uploadedPreview && (
+                      <button
+                        type="button"
+                        onClick={() => runAiRecognition(uploadedPreview, uploadedMime, '', true)}
+                        disabled={isRecognizing}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] shrink-0 transition-colors"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Baca Ulang &amp; Lengkapi Model
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Live CAD Wireframe Schematic Preview for Direct Photo Comparison */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#070B14] p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                    Pratinjau Skema CAD Hasil Pembacaan (Bandingkan dengan Foto)
+                  </span>
+                  <div className="flex items-center gap-3 text-[11px] font-mono">
+                    <span className="text-cyan-600 dark:text-cyan-400">
+                      {model.members.length} batang
+                    </span>
+                    {topologyHealth.isolatedNodes.length > 0 && (
+                      <span className="text-rose-500 font-semibold">
+                        {topologyHealth.isolatedNodes.length} simpul lepas
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <svg
+                  viewBox={`0 0 ${wireframeGeometry.W} ${wireframeGeometry.H}`}
+                  className="w-full h-[230px] rounded-lg bg-white dark:bg-[#050912] border border-slate-200/70 dark:border-slate-800/80"
+                  role="img"
+                  aria-label="Pratinjau skema CAD model struktur hasil pembacaan AI"
+                >
+                  <defs>
+                    <marker
+                      id="cad-arrow-load"
+                      viewBox="0 0 10 10"
+                      refX="8"
+                      refY="5"
+                      markerWidth="5.5"
+                      markerHeight="5.5"
+                      orient="auto"
+                    >
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f43f5e" />
+                    </marker>
+                    <marker
+                      id="cad-arrow-moment"
+                      viewBox="0 0 10 10"
+                      refX="7"
+                      refY="5"
+                      markerWidth="5"
+                      markerHeight="5"
+                      orient="auto"
+                    >
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#3b82f6" />
+                    </marker>
+                  </defs>
+
+                  {/* Members */}
+                  {model.members.map((m) => {
+                    const n1 = model.nodes.find((n) => n.id === m.startNodeId);
+                    const n2 = model.nodes.find((n) => n.id === m.endNodeId);
+                    if (!n1 || !n2) return null;
+                    return (
+                      <line
+                        key={`cad-m-${m.id}`}
+                        x1={wireframeGeometry.toX(n1.x)}
+                        y1={wireframeGeometry.toY(n1.y)}
+                        x2={wireframeGeometry.toX(n2.x)}
+                        y2={wireframeGeometry.toY(n2.y)}
+                        stroke={m.memberType === 'truss' ? '#38bdf8' : '#22d3ee'}
+                        strokeWidth={wireframeGeometry.isDense ? 2 : 3}
+                        strokeLinecap="round"
+                      />
+                    );
+                  })}
+
+                  {/* Loads */}
+                  {model.loads.map((load) => {
+                    if (load.type === 'nodal') {
+                      const n = model.nodes.find((nd) => nd.id === load.nodeId);
+                      if (!n) return null;
+                      const mag = Math.hypot(load.fx, load.fy);
+                      if (mag < 1e-6) return null;
+                      const sx = wireframeGeometry.toX(n.x);
+                      const sy = wireframeGeometry.toY(n.y);
+                      const ux = load.fx / mag;
+                      const uy = -load.fy / mag; // SVG +Y is downward
+                      const tailX = sx - ux * 28;
+                      const tailY = sy - uy * 28;
+                      const lblX = sx - ux * 36;
+                      const lblY = sy - uy * 36;
+                      return (
+                        <g key={`cad-l-${load.id}`}>
+                          <line
+                            x1={tailX}
+                            y1={tailY}
+                            x2={sx - ux * 4}
+                            y2={sy - uy * 4}
+                            stroke="#f43f5e"
+                            strokeWidth={1.7}
+                            className="animate-force-flow"
+                            markerEnd="url(#cad-arrow-load)"
+                          />
+                          <text
+                            x={lblX}
+                            y={lblY + 3}
+                            textAnchor={ux > 0.35 ? 'end' : ux < -0.35 ? 'start' : 'middle'}
+                            fontSize={8.5}
+                            fontWeight={700}
+                            fill="#f43f5e"
+                          >
+                            {Math.round(mag * 10) / 10}kN
+                          </text>
+                        </g>
+                      );
+                    }
+                    if (load.type === 'point') {
+                      const mem = model.members.find((m) => m.id === load.memberId);
+                      const n1 = mem && model.nodes.find((n) => n.id === mem.startNodeId);
+                      const n2 = mem && model.nodes.find((n) => n.id === mem.endNodeId);
+                      if (!n1 || !n2) return null;
+                      const px = n1.x + (n2.x - n1.x) * load.positionRatio;
+                      const py = n1.y + (n2.y - n1.y) * load.positionRatio;
+                      const sx = wireframeGeometry.toX(px);
+                      const sy = wireframeGeometry.toY(py);
+                      const effAngle = angleDegFromDirection(load.direction) ?? load.angleDeg;
+                      const { ux, uy } = resolvePointLoadVector(load.magnitude, effAngle);
+                      const svgUx = ux;
+                      const svgUy = -uy;
+                      const tailX = sx - svgUx * 28;
+                      const tailY = sy - svgUy * 28;
+                      return (
+                        <g key={`cad-l-${load.id}`}>
+                          <line
+                            x1={tailX}
+                            y1={tailY}
+                            x2={sx - svgUx * 3}
+                            y2={sy - svgUy * 3}
+                            stroke="#f43f5e"
+                            strokeWidth={1.7}
+                            className="animate-force-flow"
+                            markerEnd="url(#cad-arrow-load)"
+                          />
+                          <text
+                            x={tailX - svgUx * 6}
+                            y={tailY - svgUy * 6 + 3}
+                            textAnchor="middle"
+                            fontSize={8.5}
+                            fontWeight={700}
+                            fill="#f43f5e"
+                          >
+                            {Math.abs(load.magnitude)}kN
+                          </text>
+                        </g>
+                      );
+                    }
+                    if (load.type === 'distributed') {
+                      const mem = model.members.find((m) => m.id === load.memberId);
+                      const n1 = mem && model.nodes.find((n) => n.id === mem.startNodeId);
+                      const n2 = mem && model.nodes.find((n) => n.id === mem.endNodeId);
+                      if (!n1 || !n2) return null;
+                      const len = Math.hypot(n2.x - n1.x, n2.y - n1.y);
+                      if (len < 1e-6) return null;
+                      const cosM = (n2.x - n1.x) / len;
+                      const sinM = (n2.y - n1.y) / len;
+                      const ax1 = n1.x + (n2.x - n1.x) * load.startRatio;
+                      const ay1 = n1.y + (n2.y - n1.y) * load.startRatio;
+                      const ax2 = n1.x + (n2.x - n1.x) * load.endRatio;
+                      const ay2 = n1.y + (n2.y - n1.y) * load.endRatio;
+                      const sx1 = wireframeGeometry.toX(ax1);
+                      const sy1 = wireframeGeometry.toY(ay1);
+                      const sx2 = wireframeGeometry.toX(ax2);
+                      const sy2 = wireframeGeometry.toY(ay2);
+                      const { dirX, dirY } = getDistributedArrowVector(
+                        load.direction,
+                        (load.startMag + load.endMag) / 2 || 1,
+                        cosM,
+                        sinM
+                      );
+                      const svgUx = dirX;
+                      const svgUy = -dirY;
+                      const maxQ = Math.max(Math.abs(load.startMag), Math.abs(load.endMag), 1);
+                      const h1 = 10 + (Math.abs(load.startMag) / maxQ) * 18;
+                      const h2 = 10 + (Math.abs(load.endMag) / maxQ) * 18;
+                      return (
+                        <g key={`cad-l-${load.id}`}>
+                          <polygon
+                            points={`${sx1},${sy1} ${sx1 - svgUx * h1},${sy1 - svgUy * h1} ${sx2 - svgUx * h2},${sy2 - svgUy * h2} ${sx2},${sy2}`}
+                            fill="rgba(245, 158, 11, 0.18)"
+                            stroke="#f59e0b"
+                            strokeWidth={1.2}
+                          />
+                          {[0.15, 0.5, 0.85].map((r, idx) => {
+                            const ix = sx1 + (sx2 - sx1) * r;
+                            const iy = sy1 + (sy2 - sy1) * r;
+                            const ih = h1 + (h2 - h1) * r;
+                            return (
+                              <line
+                                key={idx}
+                                x1={ix - svgUx * ih}
+                                y1={iy - svgUy * ih}
+                                x2={ix - svgUx * 2}
+                                y2={iy - svgUy * 2}
+                                stroke="#f59e0b"
+                                strokeWidth={1.2}
+                                className="animate-force-flow"
+                                markerEnd="url(#cad-arrow-load)"
+                              />
+                            );
+                          })}
+                        </g>
+                      );
+                    }
+                    if (load.type === 'moment') {
+                      const mem = model.members.find((m) => m.id === load.memberId);
+                      const n1 = mem && model.nodes.find((n) => n.id === mem.startNodeId);
+                      const n2 = mem && model.nodes.find((n) => n.id === mem.endNodeId);
+                      if (!n1 || !n2) return null;
+                      const px = n1.x + (n2.x - n1.x) * load.positionRatio;
+                      const py = n1.y + (n2.y - n1.y) * load.positionRatio;
+                      const sx = wireframeGeometry.toX(px);
+                      const sy = wireframeGeometry.toY(py);
+                      const r = 13;
+                      const ccw = load.magnitude >= 0;
+                      const dPath = ccw
+                        ? `M ${sx - r} ${sy} A ${r} ${r} 0 1 0 ${sx} ${sy - r}`
+                        : `M ${sx + r} ${sy} A ${r} ${r} 0 1 1 ${sx} ${sy - r}`;
+                      return (
+                        <g key={`cad-l-${load.id}`}>
+                          <path
+                            d={dPath}
+                            fill="none"
+                            stroke="#3b82f6"
+                            strokeWidth={1.6}
+                            markerEnd="url(#cad-arrow-moment)"
+                          />
+                          <text
+                            x={sx}
+                            y={sy - r - 6}
+                            textAnchor="middle"
+                            fontSize={8.5}
+                            fontWeight={700}
+                            fill="#3b82f6"
+                          >
+                            {Math.abs(load.magnitude)}kNm
+                          </text>
+                        </g>
+                      );
+                    }
+                    return null;
+                  })}
+
+                  {/* Nodes, Supports & Isolated Node Alert Rings */}
+                  {(() => {
+                    const placedLabels: Array<{ x: number; y: number }> = [];
+                    return model.nodes.map((n) => {
+                      const sx = wireframeGeometry.toX(n.x);
+                      const sy = wireframeGeometry.toY(n.y);
+                      const deg = topologyHealth.degreeMap.get(n.id) ?? 0;
+                      const isIsolated = deg === 0;
+                      const lblY = n.support !== 'none' ? sy - 9 : sy - 7;
+                      const showLbl =
+                        isIsolated ||
+                        !wireframeGeometry.isDense ||
+                        !placedLabels.some((p) => Math.abs(p.x - sx) < 22 && Math.abs(p.y - lblY) < 11);
+                      if (showLbl) placedLabels.push({ x: sx, y: lblY });
+
+                      return (
+                        <g key={`cad-n-${n.id}`}>
+                          {n.support === 'pin' && (
+                            <polygon
+                              points={`${sx},${sy} ${sx - 7},${sy + 12} ${sx + 7},${sy + 12}`}
+                              className="fill-slate-300 dark:fill-slate-700 stroke-slate-700 dark:stroke-slate-200"
+                              strokeWidth={1.3}
+                            />
+                          )}
+                          {(n.support === 'roller' || n.support === 'roller_x') && (
+                            <g>
+                              <circle
+                                cx={sx}
+                                cy={sy + 6}
+                                r={5}
+                                className="fill-slate-300 dark:fill-slate-700 stroke-slate-700 dark:stroke-slate-200"
+                                strokeWidth={1.3}
+                              />
+                              <line
+                                x1={sx - 8}
+                                y1={sy + 12}
+                                x2={sx + 8}
+                                y2={sy + 12}
+                                className="stroke-slate-700 dark:stroke-slate-200"
+                                strokeWidth={1.3}
+                              />
+                            </g>
+                          )}
+                          {n.support === 'fixed' && (
+                            <rect
+                              x={sx - 3.5}
+                              y={sy - 11}
+                              width={7}
+                              height={22}
+                              className="fill-slate-600 dark:fill-slate-300"
+                            />
+                          )}
+                          {isIsolated && (
+                            <circle
+                              cx={sx}
+                              cy={sy}
+                              r={8.5}
+                              fill="rgba(244, 63, 94, 0.14)"
+                              stroke="#f43f5e"
+                              strokeWidth={1.5}
+                              strokeDasharray="3 2"
+                            />
+                          )}
+                          <circle
+                            cx={sx}
+                            cy={sy}
+                            r={isIsolated ? 3.8 : wireframeGeometry.isDense ? 2.6 : 3.4}
+                            fill={isIsolated ? '#f43f5e' : '#0f172a'}
+                            stroke={isIsolated ? '#fecdd3' : '#38bdf8'}
+                            strokeWidth={1.2}
+                          />
+                          {showLbl && (
+                            <text
+                              x={sx}
+                              y={lblY}
+                              textAnchor="middle"
+                              fontSize={wireframeGeometry.isDense ? 8 : 10}
+                              fontWeight={700}
+                              fill={isIsolated ? '#f43f5e' : '#94a3b8'}
+                            >
+                              {n.label}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    });
+                  })()}
+                </svg>
+              </div>
+
               {/* Nodes & Supports (Read-Only) */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
@@ -754,9 +1273,9 @@ export function PhotoSolverPanel({
                     {model.nodes.length} simpul
                   </span>
                 </div>
-                <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+                <div className="overflow-x-auto max-h-60 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-lg">
                   <table className="w-full text-xs">
-                    <thead className="bg-slate-50 dark:bg-slate-900/70 text-slate-500 dark:text-slate-400">
+                    <thead className="bg-slate-50 dark:bg-slate-900/70 text-slate-500 dark:text-slate-400 sticky top-0">
                       <tr>
                         <th className="px-3 py-2 text-left">Simpul</th>
                         <th className="px-3 py-2 text-right">X (m)</th>
@@ -765,16 +1284,33 @@ export function PhotoSolverPanel({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                      {model.nodes.map((node) => (
-                        <tr key={node.id} className="text-slate-800 dark:text-slate-200">
-                          <td className="px-3 py-2 font-mono font-semibold">{node.label}</td>
-                          <td className="px-3 py-2 text-right font-mono">{node.x.toFixed(2)}</td>
-                          <td className="px-3 py-2 text-right font-mono">{node.y.toFixed(2)}</td>
-                          <td className="px-3 py-2 font-medium text-cyan-700 dark:text-cyan-300">
-                            {SUPPORT_LABELS[node.support] || node.support}
-                          </td>
-                        </tr>
-                      ))}
+                      {model.nodes.map((node) => {
+                        const isIsolated = (topologyHealth.degreeMap.get(node.id) ?? 0) === 0;
+                        return (
+                          <tr
+                            key={node.id}
+                            className={
+                              isIsolated
+                                ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                                : 'text-slate-800 dark:text-slate-200'
+                            }
+                          >
+                            <td className="px-3 py-2 font-mono font-semibold">
+                              {node.label}
+                              {isIsolated && (
+                                <span className="ml-2 text-[10px] font-normal text-rose-500">
+                                  (lepas)
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono">{node.x.toFixed(2)}</td>
+                            <td className="px-3 py-2 text-right font-mono">{node.y.toFixed(2)}</td>
+                            <td className="px-3 py-2 font-medium text-cyan-700 dark:text-cyan-300">
+                              {SUPPORT_LABELS[node.support] || node.support}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -929,10 +1465,17 @@ export function PhotoSolverPanel({
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 mt-auto border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-            <span className="inline-flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-              Model siap diselesaikan dengan Direct Stiffness / FEM Solver
-            </span>
+            {topologyHealth.hasBlockingIssue ? (
+              <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400 font-medium">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                Model belum terhubung lengkap atau belum stabil — periksa pratinjau di atas sebelum menghitung
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                Model siap diselesaikan dengan Direct Stiffness / FEM Solver
+              </span>
+            )}
             <span className="font-mono">
               {model.nodes.length} simpul · {model.members.length} elemen · {model.loads.length} beban
             </span>

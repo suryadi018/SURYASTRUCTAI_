@@ -52,12 +52,20 @@ export function TutorChatPanel({ model, result }: TutorChatPanelProps) {
     setAnalogyError(null);
     try {
       const { modelSummary, solverContext } = buildContextStrings();
-      const res = await fetch('/api/ai/tutor-analogy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ modelSummary, solverContext }),
-      });
-      const raw = await res.text();
+      const postAnalogy = async () => {
+        const res = await fetch('/api/ai/tutor-analogy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ modelSummary, solverContext }),
+        });
+        const raw = await res.text();
+        return { res, raw };
+      };
+      let { res, raw } = await postAnalogy();
+      if ([429, 503, 504].includes(res.status)) {
+        await new Promise((r) => setTimeout(r, 1400));
+        ({ res, raw } = await postAnalogy());
+      }
       let data: TutorAnalogyData & { error?: string };
       try {
         data = JSON.parse(raw);
@@ -91,17 +99,25 @@ export function TutorChatPanel({ model, result }: TutorChatPanelProps) {
 
     try {
       const { modelSummary, solverContext } = buildContextStrings();
-      const res = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: q,
-          history: nextHistory,
-          modelSummary,
-          solverContext,
-        }),
-      });
-      const raw = await res.text();
+      const postChat = async () => {
+        const res = await fetch('/api/ai/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: q,
+            history: nextHistory,
+            modelSummary,
+            solverContext,
+          }),
+        });
+        const raw = await res.text();
+        return { res, raw };
+      };
+      let { res, raw } = await postChat();
+      if ([429, 503, 504].includes(res.status)) {
+        await new Promise((r) => setTimeout(r, 1400));
+        ({ res, raw } = await postChat());
+      }
       let data: { reply?: string; error?: string };
       try {
         data = JSON.parse(raw);

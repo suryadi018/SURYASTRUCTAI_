@@ -208,6 +208,18 @@ export function renderWireframePngBase64(
   drawLine(120, 22, 144, 22, 2, 234, 88, 12);
   drawText('= /', 150, 17, 2, 234, 88, 12);
 
+  // Compute node degree so disconnected nodes stand out visually in Verification Pass
+  const degreeMap = new Map<string, number>();
+  for (const n of nodes) degreeMap.set(n.id, 0);
+  for (const m of members) {
+    degreeMap.set(m.startNodeId, (degreeMap.get(m.startNodeId) ?? 0) + 1);
+    degreeMap.set(m.endNodeId, (degreeMap.get(m.endNodeId) ?? 0) + 1);
+  }
+  const isolatedNodesCount = nodes.filter((n) => (degreeMap.get(n.id) ?? 0) === 0).length;
+  if (isolatedNodesCount > 0) {
+    drawText(`MISSING BARS: ${isolatedNodesCount}`, 260, 17, 2, 220, 38, 38);
+  }
+
   // Light coordinate grid every 1m or 2m
   const step = Math.max(spanX, spanY) > 12 ? 2 : 1;
   for (let gx = Math.floor(minX); gx <= Math.ceil(maxX); gx += step) {
@@ -243,11 +255,28 @@ export function renderWireframePngBase64(
   for (const n of nodes) {
     const sx = toX(n.x);
     const sy = toY(n.y);
+    const isIsolated = (degreeMap.get(n.id) ?? 0) === 0;
+    if (isIsolated) {
+      for (let a = 0; a < 24; a++) {
+        const ang1 = (a / 24) * Math.PI * 2;
+        const ang2 = ((a + 1) / 24) * Math.PI * 2;
+        drawLine(
+          sx + Math.cos(ang1) * 10,
+          sy + Math.sin(ang1) * 10,
+          sx + Math.cos(ang2) * 10,
+          sy + Math.sin(ang2) * 10,
+          1,
+          220,
+          38,
+          38
+        );
+      }
+    }
     drawThickPixel(sx, sy, 4, 255, 255, 255);
-    drawThickPixel(sx, sy, 3, 15, 23, 42);
+    drawThickPixel(sx, sy, 3, isIsolated ? 220 : 15, isIsolated ? 38 : 23, isIsolated ? 38 : 42);
 
     const shortLbl = n.label.slice(0, 3);
-    drawText(shortLbl, sx - 16, sy - 14, 1, 71, 85, 105);
+    drawText(shortLbl, sx - 16, sy - 14, 1, isIsolated ? 220 : 71, isIsolated ? 38 : 85, isIsolated ? 38 : 105);
 
     if (n.support === 'pin') {
       drawLine(sx, sy, sx - 12, sy + 18, 1, 5, 150, 105);

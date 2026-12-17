@@ -186,17 +186,18 @@ export function AccessGateModal({
         <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 rounded-2xl border border-slate-800 bg-[#0C1322] overflow-hidden shadow-2xl">
           <div className="lg:col-span-6 p-6 sm:p-8 flex flex-col justify-between gap-6 border-b lg:border-b-0 lg:border-r border-slate-800">
             <div className="space-y-4">
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3.5">
                 <img
-                  src="/src/assets/images/suryastruct_logo_mark_1796912365338.jpg"
+                  src="/assets/aistudio/Logo_Futuristik_Surya_Struct_AI_d366e618.png"
                   alt="Logo SURYASTRUCT AI"
-                  className="w-11 h-11 rounded-xl object-cover border border-cyan-500/40"
+                  referrerPolicy="no-referrer"
+                  className="h-14 sm:h-16 w-auto max-w-[140px] rounded-xl object-contain bg-black px-2 py-1 border border-cyan-500/40 shadow-lg shadow-cyan-500/15 shrink-0"
                 />
                 <div>
                   <p className="text-xs font-bold tracking-wider uppercase text-cyan-400">
                     SURYASTRUCT AI
                   </p>
-                  <h1 className="text-xl sm:text-2xl font-display font-bold text-white">
+                  <h1 className="text-xl sm:text-2xl font-display font-bold text-white leading-snug">
                     Laboratorium Analisis Struktur 2D/3D
                   </h1>
                 </div>
@@ -234,7 +235,7 @@ export function AccessGateModal({
                 type="button"
                 onClick={handleGoogleSignIn}
                 disabled={signingIn}
-                className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-3.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-bold text-sm transition-colors shadow-lg shadow-cyan-500/15"
+                className="btn-sheen w-full inline-flex items-center justify-center gap-2.5 px-5 py-3.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-bold text-sm transition-all duration-200 hover:-translate-y-0.5 shadow-lg shadow-cyan-500/20"
               >
                 <LogIn className="w-4 h-4" />
                 <span>{signingIn ? 'Membuka Google Login...' : 'Masuk dengan Google (Wajib)'}</span>
@@ -261,13 +262,43 @@ export function AccessGateModal({
             </div>
           </div>
 
-          <div className="lg:col-span-6 relative min-h-[260px] bg-slate-950">
+          <div className="lg:col-span-6 relative min-h-[280px] bg-slate-950 overflow-hidden">
             <img
               src="/src/assets/images/suryastruct_hero_blueprint_1796912365190.jpg"
               alt="Finite element structural analysis"
-              className="w-full h-full object-cover opacity-85"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover opacity-75 scale-105 animate-blueprint-drift"
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#070B14] via-[#070B14]/40 to-transparent flex flex-col justify-end p-6">
+            {/* Animated Structural Force-Flow SVG Overlay */}
+            <svg
+              viewBox="0 0 420 220"
+              className="pointer-events-none absolute inset-0 w-full h-full opacity-75"
+              aria-hidden="true"
+            >
+              <defs>
+                <linearGradient id="gateWaveGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                  <stop offset="0%" stopColor="#06b6d4" stopOpacity="0.1" />
+                  <stop offset="50%" stopColor="#38bdf8" stopOpacity="0.85" />
+                  <stop offset="100%" stopColor="#22d3ee" stopOpacity="0.2" />
+                </linearGradient>
+              </defs>
+              <path
+                d="M 24 115 L 110 65 L 210 115 L 310 65 L 396 115"
+                fill="none"
+                stroke="url(#gateWaveGrad)"
+                strokeWidth="2.2"
+                className="animate-force-flow"
+              />
+              <path
+                d="M 24 132 Q 115 162 210 132 T 396 132"
+                fill="none"
+                stroke="#38bdf8"
+                strokeOpacity="0.55"
+                strokeWidth="1.6"
+                className="animate-beam-harmonic"
+              />
+            </svg>
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#070B14] via-[#070B14]/45 to-transparent flex flex-col justify-end p-6">
               <p className="text-xs font-mono text-cyan-400">DIRECT STIFFNESS &amp; FEM ENGINE</p>
               <p className="text-base font-semibold text-white mt-1">
                 FBD · Gaya Normal (N) · Geser (Q) · Momen (M) · Deformasi 3D · Laporan Word &amp; Excel A4
@@ -289,9 +320,10 @@ export function AccessGateModal({
         <div className="px-6 py-4 border-b border-slate-800 bg-[#090E1A] flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <img
-              src="/src/assets/images/suryastruct_logo_mark_1796912365338.jpg"
+              src="/assets/aistudio/Logo_Futuristik_Surya_Struct_AI_d366e618.png"
               alt="Logo SURYASTRUCT AI"
-              className="w-9 h-9 rounded-lg object-cover border border-cyan-500/40"
+              referrerPolicy="no-referrer"
+              className="h-10 w-auto max-w-[100px] rounded-lg object-contain bg-black px-1.5 py-0.5 border border-cyan-500/40 shrink-0"
             />
             <div>
               <h2 className="text-base font-bold text-white">

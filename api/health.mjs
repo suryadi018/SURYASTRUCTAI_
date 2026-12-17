@@ -26,6 +26,7 @@ function sendJson(res, statusCode, payload) {
   res.setHeader?.("Content-Type", "application/json; charset=utf-8");
   res.end?.(JSON.stringify(payload));
 }
+var RECOGNIZE_CACHE_TTL_MS = 20 * 6e4;
 function handleHealth(_req, res) {
   sendJson(res, 200, { ok: true, hasGeminiKey: Boolean(process.env.GEMINI_API_KEY) });
 }

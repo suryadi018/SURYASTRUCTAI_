@@ -92,7 +92,9 @@ async function callGeminiRest(params) {
         "User-Agent": "aistudio-build"
       },
       body: JSON.stringify(body),
-      signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(45e3) : void 0
+      signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(
+        process.env.VERCEL ? params.model === PRIMARY_MODEL ? 18e3 : 32e3 : params.model === PRIMARY_MODEL ? 25e3 : 45e3
+      ) : void 0
     });
     const rawText2 = await response.text();
     if (!response.ok) {
@@ -198,13 +200,16 @@ async function runWithModelFallbackAndRetry(operation, preferredModel) {
   const primaryActive = now >= primaryCooldownUntil && preferredModel !== FALLBACK_MODEL;
   const plan = primaryActive ? [
     { model: PRIMARY_MODEL, waitBeforeMs: 0 },
-    { model: PRIMARY_MODEL, waitBeforeMs: 500 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 200 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 1200 }
+    { model: FALLBACK_MODEL, waitBeforeMs: 0 },
+    { model: FALLBACK_MODEL, waitBeforeMs: 900 },
+    { model: FALLBACK_MODEL, waitBeforeMs: 1800 },
+    { model: FALLBACK_MODEL, waitBeforeMs: 2600 }
   ] : [
     { model: FALLBACK_MODEL, waitBeforeMs: 0 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 800 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 2e3 }
+    { model: FALLBACK_MODEL, waitBeforeMs: 900 },
+    { model: FALLBACK_MODEL, waitBeforeMs: 1800 },
+    { model: FALLBACK_MODEL, waitBeforeMs: 2600 },
+    { model: PRIMARY_MODEL, waitBeforeMs: 900 }
   ];
   const exhaustedModels = /* @__PURE__ */ new Set();
   let lastErr;
@@ -214,7 +219,8 @@ async function runWithModelFallbackAndRetry(operation, preferredModel) {
       continue;
     }
     if (step.waitBeforeMs > 0 && !lastWasImmediateSkip) {
-      await sleep(step.waitBeforeMs);
+      const jitter = Math.round(step.waitBeforeMs * (0.8 + Math.random() * 0.4));
+      await sleep(jitter);
     }
     lastWasImmediateSkip = false;
     try {
@@ -223,12 +229,19 @@ async function runWithModelFallbackAndRetry(operation, preferredModel) {
     } catch (err) {
       lastErr = err;
       const parsed = parseGeminiError(err);
-      if (parsed.code === 404 || parsed.code === 429) {
+      if (parsed.code === 404) {
         exhaustedModels.add(step.model);
         lastWasImmediateSkip = true;
-        if (step.model === PRIMARY_MODEL) primaryCooldownUntil = Date.now() + 6e4;
+        if (step.model === PRIMARY_MODEL) primaryCooldownUntil = Date.now() + 3e5;
+      } else if (parsed.code === 429) {
+        if (step.model === PRIMARY_MODEL) {
+          primaryCooldownUntil = Date.now() + 3e5;
+          exhaustedModels.add(PRIMARY_MODEL);
+        }
+        lastWasImmediateSkip = true;
       } else if (step.model === PRIMARY_MODEL && parsed.retryable) {
-        primaryCooldownUntil = Date.now() + 3e4;
+        primaryCooldownUntil = Date.now() + 24e4;
+        lastWasImmediateSkip = true;
       }
       if (!parsed.retryable) {
         throw err;
@@ -238,6 +251,7 @@ async function runWithModelFallbackAndRetry(operation, preferredModel) {
   }
   throw lastErr;
 }
+var RECOGNIZE_CACHE_TTL_MS = 20 * 6e4;
 async function handleAiChat(req, res) {
   if (req.method === "OPTIONS") {
     sendJson(res, 204, {});

@@ -1,3 +1,6 @@
+// server/aiHandlers.ts
+import { createHash } from "node:crypto";
+
 // src/engine/loadVectors.ts
 function getDistributedUnitVector(direction, memberCos, memberSin) {
   switch (direction) {
@@ -1874,6 +1877,16 @@ function renderWireframePngBase64(nodes, members, loads = [], width = 680, heigh
   drawText("= \\", 54, 17, 2, 37, 99, 235);
   drawLine(120, 22, 144, 22, 2, 234, 88, 12);
   drawText("= /", 150, 17, 2, 234, 88, 12);
+  const degreeMap = /* @__PURE__ */ new Map();
+  for (const n of nodes) degreeMap.set(n.id, 0);
+  for (const m of members) {
+    degreeMap.set(m.startNodeId, (degreeMap.get(m.startNodeId) ?? 0) + 1);
+    degreeMap.set(m.endNodeId, (degreeMap.get(m.endNodeId) ?? 0) + 1);
+  }
+  const isolatedNodesCount = nodes.filter((n) => (degreeMap.get(n.id) ?? 0) === 0).length;
+  if (isolatedNodesCount > 0) {
+    drawText(`MISSING BARS: ${isolatedNodesCount}`, 260, 17, 2, 220, 38, 38);
+  }
   const step = Math.max(spanX, spanY) > 12 ? 2 : 1;
   for (let gx = Math.floor(minX); gx <= Math.ceil(maxX); gx += step) {
     const sx = toX(gx);
@@ -1904,10 +1917,27 @@ function renderWireframePngBase64(nodes, members, loads = [], width = 680, heigh
   for (const n of nodes) {
     const sx = toX(n.x);
     const sy = toY(n.y);
+    const isIsolated = (degreeMap.get(n.id) ?? 0) === 0;
+    if (isIsolated) {
+      for (let a = 0; a < 24; a++) {
+        const ang1 = a / 24 * Math.PI * 2;
+        const ang2 = (a + 1) / 24 * Math.PI * 2;
+        drawLine(
+          sx + Math.cos(ang1) * 10,
+          sy + Math.sin(ang1) * 10,
+          sx + Math.cos(ang2) * 10,
+          sy + Math.sin(ang2) * 10,
+          1,
+          220,
+          38,
+          38
+        );
+      }
+    }
     drawThickPixel(sx, sy, 4, 255, 255, 255);
-    drawThickPixel(sx, sy, 3, 15, 23, 42);
+    drawThickPixel(sx, sy, 3, isIsolated ? 220 : 15, isIsolated ? 38 : 23, isIsolated ? 38 : 42);
     const shortLbl = n.label.slice(0, 3);
-    drawText(shortLbl, sx - 16, sy - 14, 1, 71, 85, 105);
+    drawText(shortLbl, sx - 16, sy - 14, 1, isIsolated ? 220 : 71, isIsolated ? 38 : 85, isIsolated ? 38 : 105);
     if (n.support === "pin") {
       drawLine(sx, sy, sx - 12, sy + 18, 1, 5, 150, 105);
       drawLine(sx - 12, sy + 18, sx + 12, sy + 18, 1, 5, 150, 105);
@@ -2199,7 +2229,9 @@ async function callGeminiRest(params) {
         "User-Agent": "aistudio-build"
       },
       body: JSON.stringify(body),
-      signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(45e3) : void 0
+      signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(
+        process.env.VERCEL ? params.model === PRIMARY_MODEL ? 18e3 : 32e3 : params.model === PRIMARY_MODEL ? 25e3 : 45e3
+      ) : void 0
     });
     const rawText2 = await response.text();
     if (!response.ok) {
@@ -2305,13 +2337,16 @@ async function runWithModelFallbackAndRetry(operation, preferredModel) {
   const primaryActive = now >= primaryCooldownUntil && preferredModel !== FALLBACK_MODEL;
   const plan = primaryActive ? [
     { model: PRIMARY_MODEL, waitBeforeMs: 0 },
-    { model: PRIMARY_MODEL, waitBeforeMs: 500 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 200 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 1200 }
+    { model: FALLBACK_MODEL, waitBeforeMs: 0 },
+    { model: FALLBACK_MODEL, waitBeforeMs: 900 },
+    { model: FALLBACK_MODEL, waitBeforeMs: 1800 },
+    { model: FALLBACK_MODEL, waitBeforeMs: 2600 }
   ] : [
     { model: FALLBACK_MODEL, waitBeforeMs: 0 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 800 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 2e3 }
+    { model: FALLBACK_MODEL, waitBeforeMs: 900 },
+    { model: FALLBACK_MODEL, waitBeforeMs: 1800 },
+    { model: FALLBACK_MODEL, waitBeforeMs: 2600 },
+    { model: PRIMARY_MODEL, waitBeforeMs: 900 }
   ];
   const exhaustedModels = /* @__PURE__ */ new Set();
   let lastErr;
@@ -2321,7 +2356,8 @@ async function runWithModelFallbackAndRetry(operation, preferredModel) {
       continue;
     }
     if (step.waitBeforeMs > 0 && !lastWasImmediateSkip) {
-      await sleep(step.waitBeforeMs);
+      const jitter = Math.round(step.waitBeforeMs * (0.8 + Math.random() * 0.4));
+      await sleep(jitter);
     }
     lastWasImmediateSkip = false;
     try {
@@ -2330,12 +2366,19 @@ async function runWithModelFallbackAndRetry(operation, preferredModel) {
     } catch (err) {
       lastErr = err;
       const parsed = parseGeminiError(err);
-      if (parsed.code === 404 || parsed.code === 429) {
+      if (parsed.code === 404) {
         exhaustedModels.add(step.model);
         lastWasImmediateSkip = true;
-        if (step.model === PRIMARY_MODEL) primaryCooldownUntil = Date.now() + 6e4;
+        if (step.model === PRIMARY_MODEL) primaryCooldownUntil = Date.now() + 3e5;
+      } else if (parsed.code === 429) {
+        if (step.model === PRIMARY_MODEL) {
+          primaryCooldownUntil = Date.now() + 3e5;
+          exhaustedModels.add(PRIMARY_MODEL);
+        }
+        lastWasImmediateSkip = true;
       } else if (step.model === PRIMARY_MODEL && parsed.retryable) {
-        primaryCooldownUntil = Date.now() + 3e4;
+        primaryCooldownUntil = Date.now() + 24e4;
+        lastWasImmediateSkip = true;
       }
       if (!parsed.retryable) {
         throw err;
@@ -2344,6 +2387,28 @@ async function runWithModelFallbackAndRetry(operation, preferredModel) {
     }
   }
   throw lastErr;
+}
+var RECOGNIZE_CACHE_MAX = 32;
+var RECOGNIZE_CACHE_TTL_MS = 20 * 6e4;
+var recognizeCache = /* @__PURE__ */ new Map();
+var inFlightRecognize = /* @__PURE__ */ new Map();
+function getCachedRecognize(cacheKey) {
+  const entry = recognizeCache.get(cacheKey);
+  if (!entry) return null;
+  if (Date.now() - entry.timestamp > RECOGNIZE_CACHE_TTL_MS) {
+    recognizeCache.delete(cacheKey);
+    return null;
+  }
+  recognizeCache.delete(cacheKey);
+  recognizeCache.set(cacheKey, entry);
+  return entry.payload;
+}
+function setCachedRecognize(cacheKey, payload) {
+  if (recognizeCache.size >= RECOGNIZE_CACHE_MAX) {
+    const oldestKey = recognizeCache.keys().next().value;
+    if (oldestKey) recognizeCache.delete(oldestKey);
+  }
+  recognizeCache.set(cacheKey, { timestamp: Date.now(), payload });
 }
 async function handleAiRecognize(req, res) {
   if (req.method === "OPTIONS") {
@@ -2357,14 +2422,28 @@ async function handleAiRecognize(req, res) {
   const reqStartMs = Date.now();
   const isVercelServerless = Boolean(process.env.VERCEL);
   try {
-    const { imageBase64, mimeType, problemText } = await readJsonBody(req);
+    const { imageBase64, mimeType, problemText, bypassCache } = await readJsonBody(req);
     if (!imageBase64 && (!problemText || !problemText.trim())) {
       sendJson(res, 400, { error: "Unggah gambar/PDF soal atau isi deskripsi soal terlebih dahulu." });
       return;
     }
+    const cleanedBase64 = imageBase64 && mimeType ? imageBase64.includes(",") ? imageBase64.split(",")[1] : imageBase64 : "";
+    const cacheKey = createHash("sha256").update(`${mimeType || ""}|${problemText || ""}|${cleanedBase64}`).digest("hex");
+    if (!bypassCache) {
+      const cached = getCachedRecognize(cacheKey);
+      if (cached) {
+        sendJson(res, 200, cached);
+        return;
+      }
+      const existingFlight = inFlightRecognize.get(cacheKey);
+      if (existingFlight) {
+        const sharedResult = await existingFlight;
+        sendJson(res, 200, sharedResult);
+        return;
+      }
+    }
     const parts = [];
-    if (imageBase64 && mimeType) {
-      const cleanedBase64 = imageBase64.includes(",") ? imageBase64.split(",")[1] : imageBase64;
+    if (cleanedBase64 && mimeType) {
       parts.push({
         inlineData: {
           mimeType,
@@ -2372,7 +2451,7 @@ async function handleAiRecognize(req, res) {
         }
       });
     }
-    const hasImage = Boolean(imageBase64 && mimeType);
+    const hasImage = Boolean(cleanedBase64 && mimeType);
     const instruction = `You are a Senior Structural Engineer and Computational Mechanics OCR Specialist.
 Analyze the provided structural engineering problem (${hasImage ? "image/PDF uploaded by user" : "text description"}) and extract the exact digital structural model AUTOMATICALLY.
 CRITICAL RULES:
@@ -2390,14 +2469,15 @@ CRITICAL RULES:
    - Trace vertical extension lines of bottom horizontal dimension chains strictly left-to-right, distinguishing column faces from centered support axes (e.g., if a dimension line ends on a support's centerline beneath a symmetric V-leg, center that upper tower \xB1half-width symmetrically around that support's X coordinate: e.g. 4m + 3m = 7m support centerline with 1m half-width -> chords at x=6 and x=8) so X-coordinates match the drawing's exact geometry.
 6. UNIQUE NODE IDS & COMPLETE JOINT COVERAGE (CRITICAL FOR MULTI-JOINT TRUSSES):
    - Extract EVERY SINGLE geometric joint in the ENTIRE drawing (all supports at y=0, every intermediate floor/bay joint, all top chord joints, across ALL towers/bays \u2014 left, middle, and right).
-   - Every distinct geometric joint MUST have a STRICTLY UNIQUE "id" (e.g., "nA", "nB", "nH1", "nH2" or "n1", "n2", ...) and a SHORT concise "label" (1\u20133 characters like "A", "B", "H1", "H2", "T1", "T2" \u2014 NEVER long "_left"/"_right" suffixes!).
-   - If two separate joints share the same printed letter (e.g. "H" or "T"), NEVER reuse the same "id"! Give distinct IDs ("nH1", "nH2") and short distinct labels ("H1", "H2").
+   - Every distinct geometric joint MUST have a STRICTLY UNIQUE "id" (e.g., "nA", "nB", "nSup1", "nSup2", "nR1", "nR2" or "n1", "n2", ...) and a SHORT distinct "label" (1\u20134 chars \u2014 NEVER reuse "S1"/"S2" at supports if S/T/U appear on upper floors; use "Sup1"/"Sup2"/"Sup3" or printed letters!).
+   - If two separate joints share the same printed letter (e.g. "T" or "U"), NEVER reuse the same "id"! Give distinct IDs ("nT1", "nT2") and distinct labels ("T1", "T2").
    - Convert all coordinates to meters (m) from bottom-left origin (0,0), and all loads to kN or kN/m.
-7. COMPLETE MEMBER CONNECTIVITY (DO NOT STOP EARLY OR EXTRACT ONLY QUESTION SUBSET!):
-   - CRITICAL WARNING: Exam/textbook text often asks to solve a small subset of bars (e.g. "Hitung gaya dalam pada batang WA, AX, XE, AE, EB, EF dan AB"). NEVER output only those 5\u20137 asked bars! You MUST output EVERY SINGLE physical bar/line segment drawn in the ENTIRE structural diagram (every vertical chord, inclined outer chord, horizontal level beam, horizontal inter-tower tie link, and every diagonal brace \u2014 often 30\u201355+ bars in a compound truss)!
-   - CHECK EVERY SINGLE RECTANGULAR/TRAPEZOIDAL BAY IN TRUSSES: In a multi-story truss tower (e.g. 6 stacked bays from y=2 to y=14, plus 5 stacked bays on the left tower), inspect EACH bay carefully bottom-to-top and include its diagonal bracing bar ("/" or "\\") AND ALL horizontal tie bars bridging between towers! Unless two diagonals literally cross at the center of that cell in an "X" in the photo, each bay MUST have ONLY ONE diagonal ("/" OR "\\", NEVER BOTH!). Pay special attention to whether each bay slopes "\\" (top-left to bottom-right) or "/" (bottom-left to top-right) \u2014 do NOT flip "\\" to "/" in upper bays!
-   - ZERO nodes may be left disconnected (degree = 0)! Verify every single node in "nodes" is connected by at least 2 non-collinear members (or 1 for cantilever/overhang tips).
-   - Ensure every member's startNodeId/endNodeId references an exact valid node "id" from "nodes" and startNodeId !== endNodeId.
+7. COMPLETE MEMBER CONNECTIVITY & ORIENTATION (DO NOT STOP EARLY!):
+   - CRITICAL WARNING: Exam/textbook text often asks to solve a small subset of bars (e.g. "Hitung gaya dalam pada batang WA, AX, XE, AE, EB, EF dan AB"). NEVER output only those 5\u20137 asked bars! You MUST output EVERY SINGLE physical bar/line segment drawn in the ENTIRE structural diagram (every vertical chord, inclined outer chord, horizontal level beam, horizontal inter-tower tie link, and every diagonal brace \u2014 often 30\u201358+ bars in a compound truss)!
+   - ORIENTATION: For beams, overhangs, and inclined members, ALWAYS orient startNodeId -> endNodeId left-to-right (startNode.x < endNode.x), and for vertical columns orient bottom-to-top (startNode.y < endNode.y), so "positionRatio" (0..1) and "startRatio..endRatio" (0..1) match left-to-right / bottom-to-top cleanly!
+   - CHECK EVERY SINGLE RECTANGULAR/TRAPEZOIDAL BAY IN TRUSSES: In a multi-story truss tower (e.g. 6 stacked bays from y=2 to y=14, plus 5 stacked bays on the left tower), inspect EACH bay carefully bottom-to-top and include ALL horizontal tie bars bridging between towers AND the diagonal bracing visible inside EACH bay! Look closely for BOTH single-diagonal bays ("/" OR "\\") AND X-braced bays where TWO crossing diagonals ("/" AND "\\") visibly intersect inside the same bay!
+   - ZERO nodes may be left disconnected (degree = 0)! Verify every single node in "nodes" is connected in "members".
+   - Ensure every member's startNodeId/endNodeId references an exact valid node "id" from "nodes" and startNodeId !== endNodeId. Omit optional E/A/I/h fields on members unless non-standard properties are printed in the problem (server supplies steel defaults).
 8. SUPPORT DETECTION RULES (VERY IMPORTANT):
    - Support types allowed: "none", "pin", "roller", "roller_x", "fixed".
    - Carefully distinguish PIN ("pin" = sendi, triangle resting directly on hatched ground line without rollers/gap, resists BOTH Fx and Fy) vs ROLLER ("roller" = rol, circle resting above hatched ground or triangle sitting on circles/wheels, resists Fy only). Note: Multiple supports can be triangles resting directly on hatched ground (e.g. BOTH left and middle supports = "pin", right support = "roller").
@@ -2471,7 +2551,7 @@ CRITICAL RULES:
               h: { type: SchemaType.NUMBER },
               memberType: { type: SchemaType.STRING }
             },
-            required: ["id", "label", "startNodeId", "endNodeId", "E", "A", "I", "h", "memberType"]
+            required: ["id", "label", "startNodeId", "endNodeId", "memberType"]
           }
         },
         pointLoads: {
@@ -2553,38 +2633,62 @@ CRITICAL RULES:
     const sanitizeRecognized = (rawParsed) => {
       const seenNodeIds = /* @__PURE__ */ new Set();
       const rawNodes = Array.isArray(rawParsed.nodes) ? rawParsed.nodes : [];
-      const cleanNodes = rawNodes.map((n, idx) => {
-        let id = String(n.id || `n${idx + 1}`).trim() || `n${idx + 1}`;
+      const cleanNodes = [];
+      const nodeAliasMap = /* @__PURE__ */ new Map();
+      for (let idx = 0; idx < rawNodes.length; idx++) {
+        const n = rawNodes[idx];
+        const rawId = String(n.id || `n${idx + 1}`).trim() || `n${idx + 1}`;
+        const nx = Number.isFinite(Number(n.x)) ? Number(n.x) : 0;
+        const ny = Number.isFinite(Number(n.y)) ? Number(n.y) : 0;
+        const nSupp = ["none", "pin", "roller", "roller_x", "fixed"].includes(String(n.support)) ? String(n.support) : "none";
+        const coordDup = cleanNodes.find((existing) => Math.hypot(existing.x - nx, existing.y - ny) < 0.05);
+        if (coordDup) {
+          if (coordDup.support === "none" && nSupp !== "none") {
+            coordDup.support = nSupp;
+          }
+          if (!nodeAliasMap.has(rawId)) nodeAliasMap.set(rawId, coordDup.id);
+          continue;
+        }
+        let id = rawId;
         if (seenNodeIds.has(id)) {
           let suffix = 2;
           while (seenNodeIds.has(`${id}_${suffix}`)) suffix += 1;
           id = `${id}_${suffix}`;
         }
         seenNodeIds.add(id);
-        return {
+        cleanNodes.push({
           ...n,
           id,
           label: String(n.label || id),
-          x: Number.isFinite(Number(n.x)) ? Number(n.x) : 0,
-          y: Number.isFinite(Number(n.y)) ? Number(n.y) : 0,
-          support: ["none", "pin", "roller", "roller_x", "fixed"].includes(String(n.support)) ? String(n.support) : "none"
-        };
-      });
+          x: nx,
+          y: ny,
+          support: nSupp
+        });
+      }
       const validNodeMap = new Map(cleanNodes.map((n) => [n.id, n]));
+      const labelCounts = /* @__PURE__ */ new Map();
+      for (const n of cleanNodes) {
+        const l = n.label.trim().toLowerCase();
+        labelCounts.set(l, (labelCounts.get(l) ?? 0) + 1);
+      }
       const labelLookup = /* @__PURE__ */ new Map();
       for (const n of cleanNodes) {
         const lowerLabel = n.label.trim().toLowerCase();
-        if (!labelLookup.has(lowerLabel)) labelLookup.set(lowerLabel, n.id);
+        if ((labelCounts.get(lowerLabel) ?? 0) === 1 && !labelLookup.has(lowerLabel)) {
+          labelLookup.set(lowerLabel, n.id);
+        }
         const stripped = n.id.replace(/^n/i, "").toLowerCase();
         if (stripped && !labelLookup.has(stripped)) labelLookup.set(stripped, n.id);
       }
       const resolveNodeId = (ref) => {
         const trimmed = ref.trim();
         if (validNodeMap.has(trimmed)) return trimmed;
+        if (nodeAliasMap.has(trimmed)) return nodeAliasMap.get(trimmed);
         const lower = trimmed.toLowerCase();
         if (labelLookup.has(lower)) return labelLookup.get(lower);
         const withPrefix = `n${trimmed}`;
         if (validNodeMap.has(withPrefix)) return withPrefix;
+        if (nodeAliasMap.has(withPrefix)) return nodeAliasMap.get(withPrefix);
         return "";
       };
       const seenMemberIds = /* @__PURE__ */ new Set();
@@ -2690,8 +2794,12 @@ CRITICAL RULES:
           else if (direction === "left") direction = "right";
           else if (direction === "right") direction = "left";
         }
-        const startRatio = Math.max(0, Math.min(1, Number(l.startRatio ?? 0)));
-        const endRatio = Math.max(0, Math.min(1, Number(l.endRatio ?? 1)));
+        let startRatio = Math.max(0, Math.min(1, Number(l.startRatio ?? 0)));
+        let endRatio = Math.max(0, Math.min(1, Number(l.endRatio ?? 1)));
+        if (startRatio > endRatio) {
+          [startRatio, endRatio] = [endRatio, startRatio];
+          [sMag, eMag] = [eMag, sMag];
+        }
         return {
           ...l,
           memberId: resolved.id,
@@ -3048,13 +3156,37 @@ CRITICAL RULES:
           `CONSISTENCY ERROR: Problem text/title mentions a distributed load ("merata" / "kN/m"), but "distributedLoads" is EMPTY []. Inspect Image 1 (e.g. overhang/cantilever or beam) and populate "distributedLoads" immediately!`
         );
       }
+      if (/(segitiga|triangular|trapesium|linearly varying)/i.test(descText) && clean.cleanDistLoads.length > 0 && clean.cleanDistLoads.every((d) => Math.abs((Number(d.startMag) || 0) - (Number(d.endMag) || 0)) < 0.05)) {
+        consistencyPenalty += 140;
+        issues.push(
+          `CONSISTENCY ERROR: Problem describes a triangular/trapezoidal distributed load, but startMag equals endMag! Set exact varying startMag -> endMag (e.g. 0 -> q or q -> 0).`
+        );
+      }
       if (/(momen|kn[·.\s*]?m\b)/i.test(descText) && clean.cleanMomentLoads.length === 0 && clean.cleanNodalLoads.every((l) => Math.abs(l.mz) <= 1e-4)) {
         consistencyPenalty += 180;
         issues.push(
           `CONSISTENCY ERROR: Problem text/title mentions a concentrated moment ("momen" / "kN\xB7m"), but "momentLoads" is EMPTY [] and all nodal mz=0! Extract the curved moment arrow into "momentLoads" (memberId, positionRatio, magnitude negative for CW, positive for CCW)!`
         );
       }
-      const score = (solverValid && maxDeflMM <= 250 ? 1e3 : 0) + (totalExtractedLoads > 0 ? 120 : -300) - consistencyPenalty + (isolated.length === 0 ? 100 : -isolated.length * 25) + (components <= 1 ? 100 : -components * 40) - (underConnectedTruss ? 400 : 0) - unbracedQuads.length * 40 - collinearUnbraced.length * 40 - xBracedQuads.length * 45 - crossingFloorBars.length * 50;
+      if (/(jepit|kantilever|cantilever)/i.test(descText) && clean.cleanNodes.every((n) => n.support !== "fixed")) {
+        consistencyPenalty += 140;
+        issues.push(
+          `CONSISTENCY ERROR: Problem mentions fixed/cantilever ("jepit"), but NO node has support="fixed"!`
+        );
+      }
+      if (/(angin|horizontal|mendatar|ke kanan|ke kiri)/i.test(descText) && clean.cleanNodalLoads.every((l) => Math.abs(l.fx) <= 1e-4) && clean.cleanPointLoads.every((l) => l.direction !== "left" && l.direction !== "right" && l.direction !== "angled") && clean.cleanDistLoads.every((l) => l.direction !== "left" && l.direction !== "right" && l.direction !== "local_perp")) {
+        consistencyPenalty += 140;
+        issues.push(
+          `CONSISTENCY ERROR: Problem describes horizontal/lateral loading ("horizontal"/"angin"/"ke kanan"/"ke kiri"), but no load has horizontal Fx or direction "left"/"right"!`
+        );
+      }
+      if (/(ke atas|mengangkat|upward)/i.test(descText) && clean.cleanNodalLoads.every((l) => l.fy <= 1e-4) && clean.cleanPointLoads.every((l) => l.direction !== "up" && Number(l.angleDeg) !== -90) && clean.cleanDistLoads.every((l) => l.direction !== "up")) {
+        consistencyPenalty += 140;
+        issues.push(
+          `CONSISTENCY ERROR: Problem describes an upward load ("ke atas"), but no load has upward fy>0 or direction="up" / angleDeg=-90!`
+        );
+      }
+      const score = (solverValid && maxDeflMM <= 250 ? 1e3 : 0) + (totalExtractedLoads > 0 ? 120 : -300) - consistencyPenalty + (isolated.length === 0 ? 150 : -isolated.length * 35) + (components <= 1 ? 120 : -components * 50) - (underConnectedTruss ? 450 : 0) - unbracedQuads.length * 40 - collinearUnbraced.length * 40 - crossingFloorBars.length * 50;
       return {
         issues,
         xBracedQuads,
@@ -3176,47 +3308,59 @@ CRITICAL RULES:
 Additional user text / context:
 ${problemText && problemText.trim() ? problemText : "(None provided \u2014 extract EVERYTHING purely from the uploaded photo/PDF)"}`
     });
-    const { result: response1, modelUsed: modelUsed1 } = await runWithModelFallbackAndRetry(
-      (modelName) => generateWithActiveTransport({
-        model: modelName,
-        contents: { parts },
-        config: {
-          thinkingConfig: { thinkingLevel: "HIGH" },
-          responseMimeType: "application/json",
-          responseSchema: recognitionSchema
+    const runPipeline = async () => {
+      const { result: response1, modelUsed: modelUsed1 } = await runWithModelFallbackAndRetry(
+        (modelName) => generateWithActiveTransport({
+          model: modelName,
+          contents: { parts },
+          config: {
+            thinkingConfig: { thinkingLevel: modelName === PRIMARY_MODEL ? "MEDIUM" : "LOW" },
+            responseMimeType: "application/json",
+            responseSchema: recognitionSchema
+          }
+        })
+      );
+      const parsed1 = JSON.parse((response1.text ?? "{}").trim());
+      let finalClean = sanitizeRecognized(parsed1);
+      let finalModelUsed = modelUsed1;
+      let bestAudit = auditTopology(finalClean);
+      const pass1Loads = finalClean.cleanNodalLoads.length + finalClean.cleanPointLoads.length + finalClean.cleanDistLoads.length + finalClean.cleanMomentLoads.length;
+      console.log(
+        `AI OCR Pass-1 (${Date.now() - reqStartMs}ms) loads: nodal=${finalClean.cleanNodalLoads.length}, point=${finalClean.cleanPointLoads.length}, dist=${finalClean.cleanDistLoads.length}, moment=${finalClean.cleanMomentLoads.length}, members=${finalClean.cleanMembers.length}/${finalClean.cleanNodes.length}, score=${bestAudit.score}`
+      );
+      const isRasterImage = Boolean(hasImage && (!mimeType || mimeType.startsWith("image/")));
+      const stypePass1 = String(finalClean.rawParsed.structureType || "");
+      const hasPass1Issues = bestAudit.issues.length > 0 || bestAudit.isolatedCount > 0 || bestAudit.components > 1 || !bestAudit.solverValid || pass1Loads === 0;
+      const inTrafficCooldown = Date.now() < primaryCooldownUntil;
+      const shouldRunPass2 = hasPass1Issues || isRasterImage && stypePass1 !== "truss" && !inTrafficCooldown && Date.now() - reqStartMs < 15e3;
+      for (let pass = 2; pass <= 3 && hasImage; pass += 1) {
+        if (pass === 2 && !shouldRunPass2) {
+          break;
         }
-      })
-    );
-    const parsed1 = JSON.parse((response1.text ?? "{}").trim());
-    let finalClean = sanitizeRecognized(parsed1);
-    let finalModelUsed = modelUsed1;
-    let bestAudit = auditTopology(finalClean);
-    let lastAttemptHadIssues = bestAudit.issues.length > 0;
-    console.log(
-      `AI OCR Pass-1 loads: nodal=${finalClean.cleanNodalLoads.length}, point=${finalClean.cleanPointLoads.length}, dist=${finalClean.cleanDistLoads.length}, moment=${finalClean.cleanMomentLoads.length}, score=${bestAudit.score}`
-    );
-    const isRasterImage = Boolean(hasImage && (!mimeType || mimeType.startsWith("image/")));
-    for (let pass = 2; pass <= 3 && hasImage; pass += 1) {
-      if (isVercelServerless && Date.now() - reqStartMs > 38e3) {
-        console.warn(`AI OCR skipping Pass-${pass} to stay within serverless execution timeout budget.`);
-        break;
-      }
-      if (pass === 3 && bestAudit.issues.length === 0 && bestAudit.xBracedCount === 0 && !lastAttemptHadIssues) {
-        break;
-      }
-      const issueSummary = [
-        ...bestAudit.issues,
-        ...bestAudit.xBracedQuads.length > 0 ? [
-          `X-Bracing Warning: Detected BOTH diagonals ("/" AND "\\") inside ${bestAudit.xBracedQuads.length} bay(s): ${bestAudit.xBracedQuads.slice(0, 6).join("; ")}. If the original photo shows ONLY ONE diagonal in any of these bays, REMOVE the phantom second diagonal!`
-        ] : []
-      ];
-      console.warn(`AI OCR Pass-${pass} visual & physics verification (${issueSummary.length} flags)`);
-      const wireframePart = isRasterImage ? buildWireframePreviewPart(finalClean) : null;
-      const repairPrompt = `VISUAL FIDELITY & PHYSICS VERIFICATION PASS #${pass}:
-${wireframePart ? `You are given TWO IMAGES: Image 1 is the user's ORIGINAL problem photo. Image 2 is the CAD WIREFRAME RECONSTRUCTION of your previous JSON (coordinate grid in meters, horizontal/vertical bars=black, "\\" diagonals (top-left->bottom-right)=BLUE, "/" diagonals (bottom-left->top-right)=ORANGE, green triangles=pin, blue circles=roller, red arrows=concentrated P/nodal loads with values, amber arrows=distributed load Q, purple curved arcs=concentrated moment M).` : ""}
+        const elapsedMs = Date.now() - reqStartMs;
+        const severeTopologyBroken = bestAudit.isolatedCount > 0 || bestAudit.components > 1 || !bestAudit.solverValid || bestAudit.issues.length > 0;
+        const vercelCutoffMs = pass === 2 && severeTopologyBroken ? 42e3 : pass === 2 ? 32e3 : 45e3;
+        if (isVercelServerless && elapsedMs > vercelCutoffMs) {
+          console.warn(`AI OCR skipping Pass-${pass} at ${elapsedMs}ms to stay within Vercel execution budget.`);
+          break;
+        }
+        if (pass === 3 && bestAudit.issues.length === 0) {
+          break;
+        }
+        const issueSummary = [
+          ...bestAudit.issues,
+          ...bestAudit.xBracedQuads.length > 0 ? [
+            `Double-Diagonal Notice: Bays ${bestAudit.xBracedQuads.slice(0, 6).join("; ")} currently have BOTH diagonals ("/" AND "\\"). Compare carefully against Image 1: keep BOTH only if an X-brace is actually drawn in Image 1, otherwise remove the extra diagonal.`
+          ] : []
+        ];
+        console.warn(`AI OCR Pass-${pass} visual & physics verification (${issueSummary.length} flags)`);
+        const wireframePart = isRasterImage ? buildWireframePreviewPart(finalClean) : null;
+        const membersAreCriticallyIncomplete = bestAudit.isolatedCount > 0 || bestAudit.components > 1 || finalClean.cleanNodes.length >= 6 && finalClean.cleanMembers.length < Math.round(finalClean.cleanNodes.length * 1.25);
+        const repairPrompt = `VISUAL FIDELITY & PHYSICS VERIFICATION PASS #${pass}:
+${wireframePart ? `You are given TWO IMAGES: Image 1 is the user's ORIGINAL problem photo. Image 2 is the CAD WIREFRAME RECONSTRUCTION of your previous JSON (coordinate grid in meters, horizontal/vertical bars=black, "\\" diagonals (top-left->bottom-right)=BLUE, "/" diagonals (bottom-left->top-right)=ORANGE, RED circles around any disconnected joint missing bars, green triangles=pin, blue circles=roller, red arrows=concentrated P/nodal loads with values, amber arrows=distributed load Q, purple curved arcs=concentrated moment M).` : ""}
 Compare Image 1 vs Image 2 carefully bar-by-bar, joint-by-joint, load-by-load, and moment-by-moment:
 
-${issueSummary.length > 0 ? `Detected engineering/geometry warnings to check:
+${issueSummary.length > 0 ? `Detected engineering/geometry warnings to FIX NOW:
 ${issueSummary.map((iss, idx) => `${idx + 1}. ${iss}`).join("\n")}
 ` : ""}${bestAudit.horizontalSummary.length > 0 ? `Horizontal floor/tie widths currently in Image 2 (verify tapered top widths vs Image 1 dimensions, e.g. 4m base tapering to 2m top):
 ${bestAudit.horizontalSummary.map((h) => `  - ${h}`).join("\n")}
@@ -3225,27 +3369,27 @@ ${bestAudit.horizontalSummary.map((h) => `  - ${h}`).join("\n")}
 ${bestAudit.diagSummary.map((d, idx) => `  ${idx + 1}. ${d}`).join("\n")}
 
 ` : ""}CRITICAL VISUAL, GEOMETRIC & LOAD CHECKLIST (FIX EVERY MISMATCH!):
-1. GAPS & MULTI-TOWER SPACING: If Image 1 shows an open clear horizontal gap between two towers/bays bridged only at specific tie levels (e.g. gap bridged only at certain floors), verify Image 2 shows that exact gap! NEVER merge distinct vertical columns together at the same X coordinate!
-2. SINGLE DIAGONAL ORIENTATION & NO PHANTOM X-BRACES: Compare EVERY bay inside Image 1 vs Image 2:
+1. GAPS & MULTI-TOWER SPACING: If Image 1 shows an open clear horizontal gap between two towers/bays bridged only at specific tie levels, verify Image 2 shows that exact gap! NEVER merge distinct vertical columns together at the same X coordinate!
+2. EVERY JOINT & BAY BRACING: Compare EVERY bay inside Image 1 vs Image 2:
+   - Any RED circle in Image 2 marks an ISOLATED JOINT missing its bars! Trace EVERY column, horizontal floor beam, inter-tower tie link, and diagonal brace connecting ALL joints!
    - EVERY bay diagonal MUST span ONLY 1 single bay (adjacent floor levels y_k -> y_{k+1}), NEVER jumping across an intermediate horizontal bar!
-   - If Image 2 shows BOTH a BLUE "\\" and an ORANGE "/" crossing inside a single bay where Image 1 ONLY has ONE black diagonal line, DELETE the phantom extra diagonal member immediately!
-   - Check EVERY bay's diagonal direction ("\\" BLUE top-left->bottom-right vs "/" ORANGE bottom-left->top-right) against Image 1 \u2014 if ANY bay's diagonal slopes the opposite way, replace its endpoints!
-3. EXACT DIMENSION & CHORD GEOMETRY: Verify X and Y coordinates strictly match the dimension lines in Image 1 (tapered outer chords, support V-legs & centerlines).
+   - If Image 1 shows ONE diagonal ("/" ORANGE bottom-left->top-right OR "\\" BLUE top-left->bottom-right) in a bay, match that exact direction; if Image 1 visibly shows TWO crossing diagonals ("X") in a bay, keep BOTH!
+3. EXACT DIMENSION & CHORD GEOMETRY: Verify X and Y coordinates strictly match the dimension lines in Image 1 (tapered outer chords, support V-legs & centerlines, e.g. 2@2m = 4m, 3@2m = 6m, 7@2m = 14m).
 4. SUPPORTS: Verify green pins vs blue rollers vs fixed blocks match Image 1, and do NOT add phantom lateral arrows at y=0 supports unless explicitly drawn in Image 1.
 5. COMPLETE EXTERNAL LOADS & CONCENTRATED MOMENTS AUDIT (CRITICAL!):
-   Compare EVERY load in Image 1 against the red/amber/purple load markings in Image 2 AND the previous load arrays below (DO NOT drop valid loads like UDL q or moment M when adding missing loads!):
-   - TOP CHORD & CANTILEVER LOADS: Are ALL downward/angled arrows at top joints (e.g. 50 kN at C, 20 kN at D) and ALL distributed loads (q kN/m rectangular/triangular arrow banks, e.g. 40 kN/m on W-A) present in "nodalLoads" / "distributedLoads"?
-   - BOTTOM CHORD HANGING/POINTING LOADS: Look BELOW the bottom chord joints! Are ANY downward arrows pulling below bottom joints (e.g. 25 kN \u2193 below node F) missing from "nodalLoads"? ADD THEM (fy negative)!
-   - COLUMN & BEAM POINT LOADS: Check EVERY vertical column and horizontal/inclined beam for mid-span/mid-height arrows ("pointLoads" with exact direction AND angleDeg: "right"/0=\u2192, "down"/90=\u2193, "left"/180=\u2190, "up"/-90=\u2191). Compare EVERY red arrow direction in Image 2 against Image 1 \u2014 if a force points UP (\u2191), RIGHT (\u2192), or LEFT (\u2190) in Image 1, Image 2 MUST point that EXACT same direction!
-   - DISTRIBUTED LOAD DIRECTIONS: Check EVERY amber UDL arrow bank in Image 2 vs Image 1! Vertical downward gravity loads (even on inclined beams) MUST use direction:"down" (\u2193); horizontal leftward wind loads on the right face of a vertical column MUST use direction:"left" (\u2190); horizontal rightward wind loads MUST use direction:"right" (\u2192); upward UDLs MUST use direction:"up" (\u2191).
-   - CONCENTRATED MOMENT ARCS (CW / CCW): Scan EVERY column (especially right-hand vertical members like D-E!), beam, and joint in Image 1 for ANY curved moment arrow labeled in kN\xB7m or kNm (e.g. 60 kN\xB7m clockwise \u21BB on column DE)! Put it in "momentLoads" (or nodalLoads.mz) with negative magnitude (-60) for CLOCKWISE and positive for COUNTER-CLOCKWISE! Make sure any member carrying a mid-span pointLoad, distributedLoad, or momentLoad has memberType="beam" or "column" (NOT "truss").
+   Compare EVERY load in Image 1 against the red/amber/purple load markings in Image 2 AND the previous load arrays below:
+   - TOP CHORD & CANTILEVER LOADS: Are ALL downward/angled arrows at top joints and ALL distributed loads (q kN/m) present in "nodalLoads" / "distributedLoads"?
+   - BOTTOM CHORD HANGING/POINTING LOADS: Check BELOW bottom joints for downward arrows (fy negative).
+   - COLUMN & BEAM POINT LOADS: Check vertical columns and beams for mid-span arrows ("pointLoads" with exact direction AND angleDeg: "right"/0=\u2192, "down"/90=\u2193, "left"/180=\u2190, "up"/-90=\u2191).
+   - DISTRIBUTED LOAD DIRECTIONS: Vertical downward loads use direction:"down" (\u2193); horizontal leftward wind loads use direction:"left" (\u2190); horizontal rightward wind loads use direction:"right" (\u2192); upward UDLs use direction:"up" (\u2191).
+   - CONCENTRATED MOMENT ARCS (CW / CCW): Any curved kN\xB7m arrow goes in "momentLoads" (or nodalLoads.mz) negative for CLOCKWISE, positive for COUNTER-CLOCKWISE. Members carrying mid-span loads/moments must use memberType="beam" or "column".
 
 Previous nodes (${finalClean.cleanNodes.length}): ${JSON.stringify(
-        finalClean.cleanNodes.map((n) => ({ id: n.id, label: n.label, x: n.x, y: n.y, support: n.support }))
-      )}
-${finalClean.cleanMembers.length >= Math.round(finalClean.cleanNodes.length * 1.25) || finalClean.rawParsed.structureType !== "truss" ? `Previous members (${finalClean.cleanMembers.length}): ${JSON.stringify(
-        finalClean.cleanMembers.map((m) => ({ id: m.id, s: m.startNodeId, e: m.endNodeId, t: m.memberType }))
-      )}` : `(Previous member list was critically incomplete at ${finalClean.cleanMembers.length} bars \u2014 trace EVERY single bar fresh across ALL bays of Image 1!)`}
+          finalClean.cleanNodes.map((n) => ({ id: n.id, label: n.label, x: n.x, y: n.y, support: n.support }))
+        )}
+${!membersAreCriticallyIncomplete ? `Previous members (${finalClean.cleanMembers.length}): ${JSON.stringify(
+          finalClean.cleanMembers.map((m) => ({ id: m.id, s: m.startNodeId, e: m.endNodeId, t: m.memberType }))
+        )}` : `(CRITICAL: Previous member list was incomplete at ${finalClean.cleanMembers.length} bars for ${finalClean.cleanNodes.length} nodes! Do NOT output only 5\u20137 bars from question part b \u2014 trace and output ALL 30\u201360+ bars connecting EVERY SINGLE node and bay across ALL towers of Image 1!)`}
 Previous nodalLoads (${finalClean.cleanNodalLoads.length}): ${JSON.stringify(finalClean.cleanNodalLoads)}
 Previous pointLoads (${finalClean.cleanPointLoads.length}): ${JSON.stringify(finalClean.cleanPointLoads)}
 Previous distributedLoads (${finalClean.cleanDistLoads.length}): ${JSON.stringify(finalClean.cleanDistLoads)}
@@ -3254,49 +3398,68 @@ Previous momentLoads (${finalClean.cleanMomentLoads.length}): ${JSON.stringify(f
 Return the 100% geometrically and load-accurate JSON model matching Image 1.
 
 ${instruction}`;
-      try {
-        const repairParts = wireframePart ? [parts[0], wireframePart, { text: repairPrompt }] : [parts[0], { text: repairPrompt }];
-        const { result: responseNext, modelUsed: modelUsedNext } = await runWithModelFallbackAndRetry(
-          (modelName) => generateWithActiveTransport({
-            model: modelName,
-            contents: { parts: repairParts },
-            config: {
-              thinkingConfig: { thinkingLevel: "HIGH" },
-              responseMimeType: "application/json",
-              responseSchema: recognitionSchema
-            }
-          }),
-          bestAudit.issues.length > 0 ? void 0 : finalModelUsed
-        );
-        const parsedNext = JSON.parse((responseNext.text ?? "{}").trim());
-        const cleanNext = sanitizeRecognized(parsedNext);
-        const auditNext = auditTopology(cleanNext);
-        lastAttemptHadIssues = auditNext.issues.length > 0;
-        console.log(
-          `AI OCR Pass-${pass} loads: nodal=${cleanNext.cleanNodalLoads.length}, point=${cleanNext.cleanPointLoads.length}, dist=${cleanNext.cleanDistLoads.length}, moment=${cleanNext.cleanMomentLoads.length}, score=${auditNext.score}`
-        );
-        const nextLoadCount = cleanNext.cleanNodalLoads.length + cleanNext.cleanPointLoads.length + cleanNext.cleanDistLoads.length + cleanNext.cleanMomentLoads.length;
-        const bestLoadCount = finalClean.cleanNodalLoads.length + finalClean.cleanPointLoads.length + finalClean.cleanDistLoads.length + finalClean.cleanMomentLoads.length;
-        if (cleanNext.cleanNodes.length >= 2 && cleanNext.cleanMembers.length >= 1 && (auditNext.score > bestAudit.score || auditNext.score === bestAudit.score && (nextLoadCount >= bestLoadCount || auditNext.issues.length < bestAudit.issues.length))) {
-          finalClean = cleanNext;
-          finalModelUsed = modelUsedNext;
-          bestAudit = auditNext;
+        try {
+          const repairParts = wireframePart ? [parts[0], wireframePart, { text: repairPrompt }] : [parts[0], { text: repairPrompt }];
+          const repairThinkingLevel = pass === 2 && bestAudit.issues.length === 0 ? "LOW" : "MEDIUM";
+          const { result: responseNext, modelUsed: modelUsedNext } = await runWithModelFallbackAndRetry(
+            (modelName) => generateWithActiveTransport({
+              model: modelName,
+              contents: { parts: repairParts },
+              config: {
+                thinkingConfig: { thinkingLevel: repairThinkingLevel },
+                responseMimeType: "application/json",
+                responseSchema: recognitionSchema
+              }
+            }),
+            bestAudit.issues.length > 0 ? void 0 : finalModelUsed
+          );
+          const parsedNext = JSON.parse((responseNext.text ?? "{}").trim());
+          const cleanNext = sanitizeRecognized(parsedNext);
+          const auditNext = auditTopology(cleanNext);
+          console.log(
+            `AI OCR Pass-${pass} (${Date.now() - reqStartMs}ms) loads: nodal=${cleanNext.cleanNodalLoads.length}, point=${cleanNext.cleanPointLoads.length}, dist=${cleanNext.cleanDistLoads.length}, moment=${cleanNext.cleanMomentLoads.length}, members=${cleanNext.cleanMembers.length}/${cleanNext.cleanNodes.length}, score=${auditNext.score}`
+          );
+          const nextLoadCount = cleanNext.cleanNodalLoads.length + cleanNext.cleanPointLoads.length + cleanNext.cleanDistLoads.length + cleanNext.cleanMomentLoads.length;
+          const bestLoadCount = finalClean.cleanNodalLoads.length + finalClean.cleanPointLoads.length + finalClean.cleanDistLoads.length + finalClean.cleanMomentLoads.length;
+          if (cleanNext.cleanNodes.length >= 2 && cleanNext.cleanMembers.length >= 1 && (auditNext.score > bestAudit.score || auditNext.score === bestAudit.score && (nextLoadCount >= bestLoadCount || auditNext.issues.length < bestAudit.issues.length || cleanNext.cleanMembers.length > finalClean.cleanMembers.length))) {
+            finalClean = cleanNext;
+            finalModelUsed = modelUsedNext;
+            bestAudit = auditNext;
+          }
+        } catch (repairErr) {
+          console.warn(`AI OCR Pass-${pass} visual-diff warning:`, repairErr);
+          break;
         }
-      } catch (repairErr) {
-        console.warn(`AI OCR Pass-${pass} visual-diff warning:`, repairErr);
-        break;
       }
+      const isTopologyIncomplete = bestAudit.isolatedCount > 0 || bestAudit.components > 1 || !bestAudit.solverValid && finalClean.cleanNodes.length >= 4 && finalClean.cleanMembers.length < finalClean.cleanNodes.length;
+      const responsePayload = {
+        ...finalClean.rawParsed,
+        nodes: finalClean.cleanNodes,
+        members: finalClean.cleanMembers,
+        pointLoads: finalClean.cleanPointLoads,
+        distributedLoads: finalClean.cleanDistLoads,
+        momentLoads: finalClean.cleanMomentLoads,
+        nodalLoads: finalClean.cleanNodalLoads,
+        modelUsed: finalModelUsed,
+        auditWarnings: bestAudit.issues,
+        isTopologyIncomplete
+      };
+      const totalFinalLoads = finalClean.cleanNodalLoads.length + finalClean.cleanPointLoads.length + finalClean.cleanDistLoads.length + finalClean.cleanMomentLoads.length;
+      if (!isTopologyIncomplete && bestAudit.isolatedCount === 0 && bestAudit.components <= 1 && totalFinalLoads > 0) {
+        setCachedRecognize(cacheKey, responsePayload);
+      }
+      return responsePayload;
+    };
+    const flightPromise = runPipeline();
+    if (!bypassCache) {
+      inFlightRecognize.set(cacheKey, flightPromise);
     }
-    sendJson(res, 200, {
-      ...finalClean.rawParsed,
-      nodes: finalClean.cleanNodes,
-      members: finalClean.cleanMembers,
-      pointLoads: finalClean.cleanPointLoads,
-      distributedLoads: finalClean.cleanDistLoads,
-      momentLoads: finalClean.cleanMomentLoads,
-      nodalLoads: finalClean.cleanNodalLoads,
-      modelUsed: finalModelUsed
-    });
+    try {
+      const responsePayload = await flightPromise;
+      sendJson(res, 200, responsePayload);
+    } finally {
+      inFlightRecognize.delete(cacheKey);
+    }
   } catch (err) {
     console.error("AI recognize error:", err);
     const parsedErr = parseGeminiError(err);

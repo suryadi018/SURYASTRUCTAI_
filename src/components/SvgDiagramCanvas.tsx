@@ -831,7 +831,16 @@ export function SvgDiagramCanvas({
                   {/* Supports & Node Labels */}
                   {(() => {
                     const placedNodeLabels: Array<{ x: number; y: number }> = [];
+                    const nodeDegreeMap = new Map<string, number>();
+                    for (const n of model.nodes) nodeDegreeMap.set(n.id, 0);
+                    for (const m of model.members) {
+                      if (nodeDegreeMap.has(m.startNodeId) && nodeDegreeMap.has(m.endNodeId)) {
+                        nodeDegreeMap.set(m.startNodeId, (nodeDegreeMap.get(m.startNodeId) ?? 0) + 1);
+                        nodeDegreeMap.set(m.endNodeId, (nodeDegreeMap.get(m.endNodeId) ?? 0) + 1);
+                      }
+                    }
                     return model.nodes.map((n) => {
+                      const isIsolatedNode = (nodeDegreeMap.get(n.id) ?? 0) === 0;
                       const sx = toX(n.x);
                       const sy = toY(n.y);
                       const hasRightLoad =
@@ -896,6 +905,7 @@ export function SvgDiagramCanvas({
                               .replace(/_supp$/i, '')
                           : n.label;
                       const showLabel =
+                        isIsolatedNode ||
                         !isDense ||
                         !placedNodeLabels.some(
                           (p) => Math.abs(p.x - lblX) < 24 && Math.abs(p.y - lblY) < 12
@@ -906,6 +916,17 @@ export function SvgDiagramCanvas({
 
                       return (
                         <g key={`sup-${panel.kind}-${n.id}`}>
+                          {panel.kind === 'FBD' && isIsolatedNode && (
+                            <circle
+                              cx={sx}
+                              cy={sy}
+                              r={9}
+                              fill="rgba(244, 63, 94, 0.14)"
+                              stroke="#f43f5e"
+                              strokeWidth={1.4}
+                              strokeDasharray="3 2"
+                            />
+                          )}
                           {n.support === 'pin' && (
                             <polygon
                               points={`${sx},${sy} ${sx - 9},${sy + 15} ${sx + 9},${sy + 15}`}
@@ -948,7 +969,11 @@ export function SvgDiagramCanvas({
                               textAnchor={anchor}
                               fontSize={isDense ? 8.5 : 11}
                               fontWeight={700}
-                              className="fill-slate-700 dark:fill-slate-300"
+                              className={
+                                panel.kind === 'FBD' && isIsolatedNode
+                                  ? 'fill-rose-500'
+                                  : 'fill-slate-700 dark:fill-slate-300'
+                              }
                             >
                               {shortDisplay}
                             </text>

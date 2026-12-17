@@ -515,14 +515,14 @@ export default function App() {
       <div className="min-h-screen flex bg-slate-50 dark:bg-[#070B14] text-slate-900 dark:text-slate-100">
         {/* Desktop Sidebar */}
         <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#090E1A]">
-          <div className="flex items-center gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex items-center gap-3 px-4 py-3.5 border-b border-slate-200 dark:border-slate-800">
             <img
-              src="/src/assets/images/suryastruct_logo_mark_1796912365338.jpg"
+              src="/assets/aistudio/Logo_Futuristik_Surya_Struct_AI_d366e618.png"
               alt="Logo SURYASTRUCT AI"
               referrerPolicy="no-referrer"
-              className="w-9 h-9 rounded-lg object-cover border border-cyan-500/30 shrink-0"
+              className="h-11 w-auto max-w-[115px] rounded-lg object-contain bg-black px-1.5 py-0.5 border border-cyan-500/35 shrink-0"
             />
-            <span className="font-display font-bold text-base tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+            <span className="font-display font-bold text-sm tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
               SURYASTRUCT AI
             </span>
           </div>
@@ -611,8 +611,16 @@ export default function App() {
               onClick={() => setMobileMenuOpen(false)}
             />
             <aside className="relative w-64 max-w-[80vw] bg-white dark:bg-[#090E1A] h-full flex flex-col border-r border-slate-200 dark:border-slate-800 z-10">
-              <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-200 dark:border-slate-800">
-                <span className="font-display font-bold text-sm">SURYASTRUCT AI</span>
+              <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src="/assets/aistudio/Logo_Futuristik_Surya_Struct_AI_d366e618.png"
+                    alt="Logo SURYASTRUCT AI"
+                    referrerPolicy="no-referrer"
+                    className="h-9 w-auto max-w-[92px] rounded-md object-contain bg-black px-1 py-0.5 border border-cyan-500/35 shrink-0"
+                  />
+                  <span className="font-display font-bold text-sm truncate">SURYASTRUCT AI</span>
+                </div>
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}
@@ -778,12 +786,24 @@ export default function App() {
           )}
 
           {/* Main Workspace Viewport */}
-          <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto space-y-6">
+          <main key={activeNav} className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto space-y-6 animate-panel-enter">
             {/* 1. DASHBOARD */}
-            {activeNav === 'dashboard' && (
+            {activeNav === 'dashboard' && (() => {
+              const now = new Date();
+              const dayOfYear = Math.floor(
+                (now.getTime() - new Date(now.getFullYear(), 0, 0).getTime()) / 86_400_000
+              );
+              const dailyPreset = SAMPLE_MODELS[dayOfYear % SAMPLE_MODELS.length];
+              const dailyDateLabel = now.toLocaleDateString('id-ID', {
+                day: 'numeric',
+                month: 'long',
+                year: 'numeric',
+              });
+
+              return (
               <div className="space-y-6">
                 {/* Hero Banner Split */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] overflow-hidden">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] overflow-hidden shadow-sm">
                   <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-6">
                     <div className="space-y-3">
                       <p className="text-xs font-semibold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
@@ -804,14 +824,14 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setActiveNav('photo_solver')}
-                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+                        className="btn-sheen inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-sm font-bold transition-all duration-200 hover:-translate-y-0.5 whitespace-nowrap shrink-0"
                       >
                         <Upload className="w-4 h-4" /> Upload Your Problem
                       </button>
                       <button
                         type="button"
                         onClick={() => setActiveNav('photo_solver')}
-                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-all duration-200 hover:-translate-y-0.5 whitespace-nowrap shrink-0"
                       >
                         <Camera className="w-4 h-4" /> Take a Photo
                       </button>
@@ -821,27 +841,88 @@ export default function App() {
                           setActiveNav('analysis_lab');
                           setAnalysisTab('diagrams');
                         }}
-                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-all duration-200 hover:-translate-y-0.5 whitespace-nowrap shrink-0"
                       >
                         <Play className="w-4 h-4 text-cyan-500" /> Start New Analysis
                       </button>
                     </div>
                   </div>
 
-                  <div className="lg:col-span-5 relative min-h-[240px] bg-slate-950 overflow-hidden">
+                  <div className="lg:col-span-5 relative min-h-[250px] bg-slate-950 overflow-hidden">
                     <img
                       src="/src/assets/images/suryastruct_hero_blueprint_1796912365190.jpg"
                       alt="Isometric finite element analysis steel truss bridge"
                       referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover object-center scale-[1.06] lg:absolute lg:inset-0"
+                      className="w-full h-full object-cover object-center scale-[1.09] lg:absolute lg:inset-0 animate-blueprint-drift opacity-85"
                     />
-                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0C1322]/75 via-transparent to-[#0C1322]/30 hidden dark:block" />
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0C1322]/85 via-transparent to-[#0C1322]/35 hidden dark:block" />
+                    <div className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-cyan-400/15 to-transparent animate-scan-sweep" />
+                    <svg
+                      viewBox="0 0 420 240"
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 w-full h-full"
+                    >
+                      <polyline
+                        points="35,175 110,95 195,175 280,95 365,175"
+                        fill="none"
+                        stroke="#22d3ee"
+                        strokeWidth="1.8"
+                        strokeOpacity="0.65"
+                        className="animate-force-flow"
+                      />
+                      <line
+                        x1="35"
+                        y1="175"
+                        x2="365"
+                        y2="175"
+                        stroke="#38bdf8"
+                        strokeWidth="1.5"
+                        strokeOpacity="0.55"
+                        className="animate-force-flow"
+                      />
+                      <path
+                        d="M 40 198 Q 205 228 370 198"
+                        fill="none"
+                        stroke="#34d399"
+                        strokeWidth="2"
+                        strokeOpacity="0.7"
+                        className="animate-beam-harmonic"
+                      />
+                    </svg>
                   </div>
+                </div>
+
+                {/* Daily Structural Case Spotlight */}
+                <div className="p-4 sm:p-5 rounded-xl border border-cyan-500/30 bg-gradient-to-r from-cyan-500/10 via-white to-blue-500/10 dark:from-cyan-500/10 dark:via-[#0C1322] dark:to-blue-500/10 flex flex-wrap items-center justify-between gap-4 transition-all duration-200 hover:border-cyan-500/50">
+                  <div className="space-y-1 min-w-0">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
+                      Studi Kasus Harian · {dailyDateLabel}
+                    </p>
+                    <p className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white truncate">
+                      {dailyPreset.title}
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      {dailyPreset.course} · {dailyPreset.nodes.length} Simpul · {dailyPreset.members.length} Elemen
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModel(dailyPreset);
+                      setActiveProjectId(dailyPreset.id);
+                      setActiveNav('analysis_lab');
+                      setAnalysisTab('diagrams');
+                    }}
+                    className="btn-sheen inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 dark:bg-cyan-500 text-white dark:text-slate-950 text-xs sm:text-sm font-bold transition-all duration-200 hover:-translate-y-0.5 whitespace-nowrap shrink-0"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    Analisis Kasus Hari Ini
+                  </button>
                 </div>
 
                 {/* Active Model Solver Telemetry Row */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322]">
+                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] transition-all duration-200 hover:-translate-y-0.5 hover:border-cyan-500/45">
                     <p className="text-xs text-slate-500 dark:text-slate-400">Klasifikasi Struktur</p>
                     <p className="text-lg font-semibold text-slate-900 dark:text-slate-100 mt-1">
                       {result.determinacy.classification}
@@ -850,7 +931,7 @@ export default function App() {
                       {result.equilibriumCheck.balanced ? 'ΣF=0 & ΣM=0 Valid' : 'Perlu Periksa'}
                     </p>
                   </div>
-                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322]">
+                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] transition-all duration-200 hover:-translate-y-0.5 hover:border-cyan-500/45">
                     <p className="text-xs text-slate-500 dark:text-slate-400">Momen Ekstrem |M|</p>
                     <p className="text-2xl font-mono font-bold text-rose-600 dark:text-rose-400 mt-1">
                       {Math.max(Math.abs(result.extrema.maxM), Math.abs(result.extrema.minM)).toFixed(2)}{' '}
@@ -860,7 +941,7 @@ export default function App() {
                       Q_max: {Math.max(Math.abs(result.extrema.maxQ), Math.abs(result.extrema.minQ)).toFixed(2)} kN
                     </p>
                   </div>
-                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322]">
+                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] transition-all duration-200 hover:-translate-y-0.5 hover:border-cyan-500/45">
                     <p className="text-xs text-slate-500 dark:text-slate-400">Lendutan Maksimum</p>
                     <p className="text-2xl font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-1">
                       {result.extrema.maxDeflectionMM.toFixed(3)}{' '}
@@ -870,7 +951,7 @@ export default function App() {
                       {result.femElements.length} Elemen FEM
                     </p>
                   </div>
-                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322]">
+                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] transition-all duration-200 hover:-translate-y-0.5 hover:border-cyan-500/45">
                     <p className="text-xs text-slate-500 dark:text-slate-400">Tegangan Maksimum</p>
                     <p className="text-2xl font-mono font-bold text-amber-600 dark:text-amber-400 mt-1">
                       {result.extrema.maxStressMPa.toFixed(2)}{' '}
@@ -902,7 +983,7 @@ export default function App() {
                             setActiveNav('analysis_lab');
                             setAnalysisTab('diagrams');
                           }}
-                          className={`p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-cyan-500 text-left transition-colors bg-slate-50/70 dark:bg-[#080D18] ${
+                          className={`p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-cyan-500 text-left transition-all duration-200 hover:-translate-y-0.5 bg-slate-50/70 dark:bg-[#080D18] ${
                             SAMPLE_MODELS.length % 2 === 1 && idx === SAMPLE_MODELS.length - 1
                               ? 'sm:col-span-2'
                               : ''
@@ -984,7 +1065,8 @@ export default function App() {
                   </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {/* 2. AI PHOTO SOLVER */}
             {activeNav === 'photo_solver' && (
