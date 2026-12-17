@@ -100,7 +100,7 @@ async function callGeminiRest(params) {
       },
       body: JSON.stringify(body),
       signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(
-        process.env.VERCEL ? params.model === PRIMARY_MODEL ? 18e3 : 32e3 : params.model === PRIMARY_MODEL ? 25e3 : 45e3
+        process.env.VERCEL ? params.model === PRIMARY_MODEL ? 14e3 : 25e3 : params.model === PRIMARY_MODEL ? 15e3 : 28e3
       ) : void 0
     });
     const rawText2 = await response.text();
@@ -202,32 +202,37 @@ function parseGeminiError(err) {
     message: innerMessage || "Terjadi kendala saat memproses permintaan AI."
   };
 }
-async function runWithModelFallbackAndRetry(operation, preferredModel) {
+async function runWithModelFallbackAndRetry(operation, preferredModel, deadlineMs = Date.now() + 45e3) {
   const now = Date.now();
   const primaryActive = now >= primaryCooldownUntil && preferredModel !== FALLBACK_MODEL;
   const plan = primaryActive ? [
     { model: PRIMARY_MODEL, waitBeforeMs: 0 },
     { model: FALLBACK_MODEL, waitBeforeMs: 0 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 900 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 1800 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 2600 }
+    { model: FALLBACK_MODEL, waitBeforeMs: 700 },
+    { model: FALLBACK_MODEL, waitBeforeMs: 1400 }
   ] : [
     { model: FALLBACK_MODEL, waitBeforeMs: 0 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 900 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 1800 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 2600 },
-    { model: PRIMARY_MODEL, waitBeforeMs: 900 }
+    { model: FALLBACK_MODEL, waitBeforeMs: 700 },
+    { model: FALLBACK_MODEL, waitBeforeMs: 1400 },
+    { model: PRIMARY_MODEL, waitBeforeMs: 700 }
   ];
   const exhaustedModels = /* @__PURE__ */ new Set();
   let lastErr;
   let lastWasImmediateSkip = false;
+  let timeoutRetries = 0;
+  let fallback429Retries = 0;
   for (const step of plan) {
     if (exhaustedModels.has(step.model)) {
       continue;
     }
+    if (Date.now() >= deadlineMs && lastErr) {
+      break;
+    }
     if (step.waitBeforeMs > 0 && !lastWasImmediateSkip) {
+      const remaining = deadlineMs - Date.now();
+      if (remaining <= 200 && lastErr) break;
       const jitter = Math.round(step.waitBeforeMs * (0.8 + Math.random() * 0.4));
-      await sleep(jitter);
+      await sleep(Math.min(jitter, Math.max(0, remaining - 200)));
     }
     lastWasImmediateSkip = false;
     try {
@@ -244,8 +249,24 @@ async function runWithModelFallbackAndRetry(operation, preferredModel) {
         if (step.model === PRIMARY_MODEL) {
           primaryCooldownUntil = Date.now() + 3e5;
           exhaustedModels.add(PRIMARY_MODEL);
+          lastWasImmediateSkip = true;
+        } else {
+          fallback429Retries += 1;
+          if (fallback429Retries >= 2) {
+            break;
+          }
+          await sleep(Math.min(1800, Math.max(0, deadlineMs - Date.now() - 500)));
+          lastWasImmediateSkip = true;
         }
-        lastWasImmediateSkip = true;
+      } else if (parsed.code === 504) {
+        timeoutRetries += 1;
+        if (step.model === PRIMARY_MODEL) {
+          primaryCooldownUntil = Date.now() + 18e4;
+          exhaustedModels.add(PRIMARY_MODEL);
+          lastWasImmediateSkip = true;
+        } else if (timeoutRetries >= 2) {
+          break;
+        }
       } else if (step.model === PRIMARY_MODEL && parsed.retryable) {
         primaryCooldownUntil = Date.now() + 24e4;
         lastWasImmediateSkip = true;

@@ -27,7 +27,7 @@ setGeminiTransport(async ({ model, contents, config }) => {
       },
     },
   });
-  const timeoutMs = model === 'gemini-4-hydrogen' ? 28_000 : 40_000;
+  const timeoutMs = model === 'gemini-4-hydrogen' ? 15_000 : 28_000;
   const response = await Promise.race([
     ai.models.generateContent({
       model,

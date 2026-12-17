@@ -111,7 +111,7 @@ export function PhotoSolverPanel({
       if (file.type.startsWith('image/')) {
         const img = new Image();
         img.onload = () => {
-          const maxDim = 1800;
+          const maxDim = 1360;
           const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
           const targetW = Math.round(img.width * scale);
           const targetH = Math.round(img.height * scale);
@@ -128,13 +128,13 @@ export function PhotoSolverPanel({
             compressedUrl =
               outMime === 'image/png'
                 ? canvas.toDataURL('image/png')
-                : canvas.toDataURL('image/jpeg', 0.92);
-            // Keep payload well under 4.5 MB serverless body limit while staying sharp for OCR
-            if (compressedUrl.length > 2_800_000) {
+                : canvas.toDataURL('image/jpeg', 0.9);
+            // Convert large PNG screenshots (> ~380 KB) to crisp JPEG for faster AI Vision tokenization
+            if (compressedUrl.length > 380_000) {
               outMime = 'image/jpeg';
               compressedUrl = canvas.toDataURL('image/jpeg', 0.9);
-              if (compressedUrl.length > 2_800_000) {
-                compressedUrl = canvas.toDataURL('image/jpeg', 0.8);
+              if (compressedUrl.length > 900_000) {
+                compressedUrl = canvas.toDataURL('image/jpeg', 0.82);
               }
             }
           }

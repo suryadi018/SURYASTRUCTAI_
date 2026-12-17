@@ -2230,7 +2230,7 @@ async function callGeminiRest(params) {
       },
       body: JSON.stringify(body),
       signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(
-        process.env.VERCEL ? params.model === PRIMARY_MODEL ? 18e3 : 32e3 : params.model === PRIMARY_MODEL ? 25e3 : 45e3
+        process.env.VERCEL ? params.model === PRIMARY_MODEL ? 14e3 : 25e3 : params.model === PRIMARY_MODEL ? 15e3 : 28e3
       ) : void 0
     });
     const rawText2 = await response.text();
@@ -2332,32 +2332,37 @@ function parseGeminiError(err) {
     message: innerMessage || "Terjadi kendala saat memproses permintaan AI."
   };
 }
-async function runWithModelFallbackAndRetry(operation, preferredModel) {
+async function runWithModelFallbackAndRetry(operation, preferredModel, deadlineMs = Date.now() + 45e3) {
   const now = Date.now();
   const primaryActive = now >= primaryCooldownUntil && preferredModel !== FALLBACK_MODEL;
   const plan = primaryActive ? [
     { model: PRIMARY_MODEL, waitBeforeMs: 0 },
     { model: FALLBACK_MODEL, waitBeforeMs: 0 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 900 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 1800 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 2600 }
+    { model: FALLBACK_MODEL, waitBeforeMs: 700 },
+    { model: FALLBACK_MODEL, waitBeforeMs: 1400 }
   ] : [
     { model: FALLBACK_MODEL, waitBeforeMs: 0 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 900 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 1800 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 2600 },
-    { model: PRIMARY_MODEL, waitBeforeMs: 900 }
+    { model: FALLBACK_MODEL, waitBeforeMs: 700 },
+    { model: FALLBACK_MODEL, waitBeforeMs: 1400 },
+    { model: PRIMARY_MODEL, waitBeforeMs: 700 }
   ];
   const exhaustedModels = /* @__PURE__ */ new Set();
   let lastErr;
   let lastWasImmediateSkip = false;
+  let timeoutRetries = 0;
+  let fallback429Retries = 0;
   for (const step of plan) {
     if (exhaustedModels.has(step.model)) {
       continue;
     }
+    if (Date.now() >= deadlineMs && lastErr) {
+      break;
+    }
     if (step.waitBeforeMs > 0 && !lastWasImmediateSkip) {
+      const remaining = deadlineMs - Date.now();
+      if (remaining <= 200 && lastErr) break;
       const jitter = Math.round(step.waitBeforeMs * (0.8 + Math.random() * 0.4));
-      await sleep(jitter);
+      await sleep(Math.min(jitter, Math.max(0, remaining - 200)));
     }
     lastWasImmediateSkip = false;
     try {
@@ -2374,8 +2379,24 @@ async function runWithModelFallbackAndRetry(operation, preferredModel) {
         if (step.model === PRIMARY_MODEL) {
           primaryCooldownUntil = Date.now() + 3e5;
           exhaustedModels.add(PRIMARY_MODEL);
+          lastWasImmediateSkip = true;
+        } else {
+          fallback429Retries += 1;
+          if (fallback429Retries >= 2) {
+            break;
+          }
+          await sleep(Math.min(1800, Math.max(0, deadlineMs - Date.now() - 500)));
+          lastWasImmediateSkip = true;
         }
-        lastWasImmediateSkip = true;
+      } else if (parsed.code === 504) {
+        timeoutRetries += 1;
+        if (step.model === PRIMARY_MODEL) {
+          primaryCooldownUntil = Date.now() + 18e4;
+          exhaustedModels.add(PRIMARY_MODEL);
+          lastWasImmediateSkip = true;
+        } else if (timeoutRetries >= 2) {
+          break;
+        }
       } else if (step.model === PRIMARY_MODEL && parsed.retryable) {
         primaryCooldownUntil = Date.now() + 24e4;
         lastWasImmediateSkip = true;
@@ -2467,14 +2488,16 @@ CRITICAL RULES:
    - Due to font scaling/anti-aliasing, "@" frequently looks like "0" (e.g., "202 m" = 2@2m = 4 m total; "302 m" = 3@2m = 6 m total; "702 m" = 7@2m = 14 m total).
    - ALWAYS cross-check vertical heights against horizontal widths (e.g. 4m, 3m, 2m, 1m). A truss 8m wide NEVER has 202m, 302m, or 702m height! Convert all bay stacks into exact meter coordinates starting from y=0 at the bottom supports.
    - Trace vertical extension lines of bottom horizontal dimension chains strictly left-to-right, distinguishing column faces from centered support axes (e.g., if a dimension line ends on a support's centerline beneath a symmetric V-leg, center that upper tower \xB1half-width symmetrically around that support's X coordinate: e.g. 4m + 3m = 7m support centerline with 1m half-width -> chords at x=6 and x=8) so X-coordinates match the drawing's exact geometry.
-6. UNIQUE NODE IDS & COMPLETE JOINT COVERAGE (CRITICAL FOR MULTI-JOINT TRUSSES):
-   - Extract EVERY SINGLE geometric joint in the ENTIRE drawing (all supports at y=0, every intermediate floor/bay joint, all top chord joints, across ALL towers/bays \u2014 left, middle, and right).
+6. UNIQUE NODE IDS, SUPPORT ELEVATIONS & COMPLETE JOINT COVERAGE:
+   - Extract EVERY SINGLE geometric joint in the ENTIRE drawing (all supports, every intermediate floor/bay joint, all top chord joints, across ALL towers/bays \u2014 left, middle, and right).
+   - UNLABELED INTERSECTION NODES (CRITICAL FOR MULTI-STORY TRUSSES!): Do NOT extract ONLY joints that have printed letters (e.g. P, Q, R)! Where a horizontal floor bar meets an unlabeled vertical chord column inside a tower (for example the left vertical chord below "O" or right corners opposite A, B, C, D), you MUST STILL create a distinct node for that intersection so EVERY bay has all 4 corner nodes!
+   - UNEQUAL COLUMN & SUPPORT ELEVATIONS (CRITICAL!): NEVER assume all supports lie on y=0! Always derive EVERY joint's Y-coordinate from the vertical dimension chains and dashed horizontal extension lines! For example, if the left rafter AB rises 8 m from pin A(0,0) to beam level B..E at y=8, and right column EF has vertical dimension "4 m" dropping from E(16,8) to roller F, then F MUST be at y = 8 - 4 = 4 (F=(16,4)), NEVER (16,0)! Verify EVERY support's elevation carefully.
    - Every distinct geometric joint MUST have a STRICTLY UNIQUE "id" (e.g., "nA", "nB", "nSup1", "nSup2", "nR1", "nR2" or "n1", "n2", ...) and a SHORT distinct "label" (1\u20134 chars \u2014 NEVER reuse "S1"/"S2" at supports if S/T/U appear on upper floors; use "Sup1"/"Sup2"/"Sup3" or printed letters!).
    - If two separate joints share the same printed letter (e.g. "T" or "U"), NEVER reuse the same "id"! Give distinct IDs ("nT1", "nT2") and distinct labels ("T1", "T2").
-   - Convert all coordinates to meters (m) from bottom-left origin (0,0), and all loads to kN or kN/m.
-7. COMPLETE MEMBER CONNECTIVITY & ORIENTATION (DO NOT STOP EARLY!):
+   - Convert all coordinates to meters (m) from the lowest-left datum (0,0), and all loads to kN or kN/m.
+7. COMPLETE MEMBER CONNECTIVITY & CANONICAL ORIENTATION (DO NOT STOP EARLY!):
    - CRITICAL WARNING: Exam/textbook text often asks to solve a small subset of bars (e.g. "Hitung gaya dalam pada batang WA, AX, XE, AE, EB, EF dan AB"). NEVER output only those 5\u20137 asked bars! You MUST output EVERY SINGLE physical bar/line segment drawn in the ENTIRE structural diagram (every vertical chord, inclined outer chord, horizontal level beam, horizontal inter-tower tie link, and every diagonal brace \u2014 often 30\u201358+ bars in a compound truss)!
-   - ORIENTATION: For beams, overhangs, and inclined members, ALWAYS orient startNodeId -> endNodeId left-to-right (startNode.x < endNode.x), and for vertical columns orient bottom-to-top (startNode.y < endNode.y), so "positionRatio" (0..1) and "startRatio..endRatio" (0..1) match left-to-right / bottom-to-top cleanly!
+   - CANONICAL ORIENTATION: For beams, overhangs, and inclined members, ALWAYS orient startNodeId -> endNodeId left-to-right (startNode.x < endNode.x), and for vertical columns orient bottom-to-top (startNode.y < endNode.y), so "positionRatio" (0..1) and "startRatio..endRatio" (0..1) ALWAYS run left-to-right or bottom-to-top cleanly!
    - CHECK EVERY SINGLE RECTANGULAR/TRAPEZOIDAL BAY IN TRUSSES: In a multi-story truss tower (e.g. 6 stacked bays from y=2 to y=14, plus 5 stacked bays on the left tower), inspect EACH bay carefully bottom-to-top and include ALL horizontal tie bars bridging between towers AND the diagonal bracing visible inside EACH bay! Look closely for BOTH single-diagonal bays ("/" OR "\\") AND X-braced bays where TWO crossing diagonals ("/" AND "\\") visibly intersect inside the same bay!
    - ZERO nodes may be left disconnected (degree = 0)! Verify every single node in "nodes" is connected in "members".
    - Ensure every member's startNodeId/endNodeId references an exact valid node "id" from "nodes" and startNodeId !== endNodeId. Omit optional E/A/I/h fields on members unless non-standard properties are printed in the problem (server supplies steel defaults).
@@ -2485,18 +2508,17 @@ CRITICAL RULES:
 9. COMPLETE LOAD EXTRACTION \u2014 CONCENTRATED FORCES, MOMENTS & DISTRIBUTED LOADS (CRITICAL!):
    - Scan EVERY SINGLE part of the drawing for external loads:
      a) JOINT CONCENTRATED LOADS -> "nodalLoads":
-        - Check ABOVE top chord joints (e.g. downward arrow pointing onto C = 50 kN -> fy: -50, D = 20 kN -> fy: -20).
-        - Check BELOW bottom chord joints! Downward arrows dangling BELOW a bottom joint (e.g. 25 kN \u2193 pulling down from joint F) are STILL negative Y: fx=0, fy=-25! Upward arrows pushing up on a joint have fy > 0.
-        - Check LEFT/RIGHT sides of joints (e.g. +10 kN rightward -> fx=+10, leftward -> fx=-10).
+        - STRICT JOINT-ALIGNMENT RULE: Any arrow pointing directly ONTO a labeled joint (e.g. C or D) OR aligned directly with a span-divider dimension extension line (e.g. at the 5 m | 3 m or 3 m | 2 m divider line!) MUST go in "nodalLoads" at that exact node ID \u2014 NEVER place a joint-aligned arrow as a mid-span "pointLoads" at positionRatio=0.5!
+        - Check ABOVE beams/top chords (e.g. 50 kN \u2193 pointing at C -> fx=0, fy=-50), BELOW beams/bottom chords (e.g. 50 kN \u2191 pushing upward at D -> fx=0, fy=+50; 25 kN \u2193 dangling below F -> fx=0, fy=-25), and LEFT/RIGHT of joints (e.g. +10 kN \u2192 -> fx=+10).
         - If a concentrated moment arc acts directly ON a joint, set "mz" (negative for clockwise, positive for counter-clockwise).
-     b) MEMBER POINT LOADS -> "pointLoads":
-        - Check EVERY vertical column, horizontal beam, and inclined rafter along its span/height!
-        - "positionRatio": 0.0 (startNode) to 1.0 (endNode) \u2014 measure STRICTLY from startNode toward endNode (e.g. mid-span = 0.5). For horizontal/inclined beams, prefer left-to-right node ordering (startNode.x <= endNode.x).
+     b) INTERMEDIATE MEMBER POINT LOADS -> "pointLoads":
+        - Use "pointLoads" ONLY when an arrow clearly hits STRICTLY BETWEEN two nodes along a member's span/height (0 < positionRatio < 1, e.g. 30 kN \u2192 at mid-height of column AB -> positionRatio: 0.5, direction: "right", angleDeg: 0).
+        - "positionRatio": 0.0 (startNode) to 1.0 (endNode) measured STRICTLY along startNode -> endNode (left-to-right for beams/inclined, bottom-to-top for columns).
         - ALWAYS extract a POSITIVE "magnitude" (> 0) AND BOTH explicit "direction" AND "angleDeg" matching the arrow head direction in the drawing:
-          * "right" (angleDeg: 0): horizontal arrow pointing RIGHT (\u2192), e.g. 30 kN horizontal arrow pointing right onto a vertical column -> direction: "right", angleDeg: 0 (NEVER put 90!)
-          * "down" (angleDeg: 90): vertical arrow pointing DOWN (\u2193), e.g. 50 kN pointing down at C -> direction: "down", angleDeg: 90
+          * "right" (angleDeg: 0): horizontal arrow pointing RIGHT (\u2192)
+          * "down" (angleDeg: 90): vertical arrow pointing DOWN (\u2193)
           * "left" (angleDeg: 180): horizontal arrow pointing LEFT (\u2190)
-          * "up" (angleDeg: -90): vertical arrow pointing UP (\u2191), e.g. 50 kN pushing UPWARD at D -> direction: "up", angleDeg: -90 (NEVER confuse upward \u2191 with downward \u2193!)
+          * "up" (angleDeg: -90): vertical arrow pointing UP (\u2191) (NEVER confuse \u2191 with \u2193!)
           * "angled": inclined/oblique arrow where cos(angleDeg) is X direction and -sin(angleDeg) is Y direction.
      c) CONCENTRATED MOMENTS ON MEMBERS -> "momentLoads":
         - Look carefully for ANY curved circular/C-shaped arrow labeled in kN\xB7m or kNm on vertical columns, beams, or overhangs (e.g. "60 kN\xB7m" clockwise arc at mid-height of column DE)!
@@ -2693,6 +2715,7 @@ CRITICAL RULES:
       };
       const seenMemberIds = /* @__PURE__ */ new Set();
       const seenEdgePairs = /* @__PURE__ */ new Set();
+      const flippedMemberIds = /* @__PURE__ */ new Set();
       const rawMembers = Array.isArray(rawParsed.members) ? rawParsed.members : [];
       const cleanMembers = rawMembers.map((m, idx) => {
         let id = String(m.id || `m${idx + 1}`).trim() || `m${idx + 1}`;
@@ -2711,13 +2734,27 @@ CRITICAL RULES:
         const pairKey = [sId, eId].sort().join("::");
         if (seenEdgePairs.has(pairKey)) return null;
         seenEdgePairs.add(pairKey);
+        const dx = n2.x - n1.x;
+        const dy = n2.y - n1.y;
+        const needsCanonicalFlip = Math.abs(dx) > 0.05 && dx < 0 || Math.abs(dx) <= 0.05 && dy < 0;
+        const finalStartId = needsCanonicalFlip ? eId : sId;
+        const finalEndId = needsCanonicalFlip ? sId : eId;
+        const finalN1 = needsCanonicalFlip ? n2 : n1;
+        const finalN2 = needsCanonicalFlip ? n1 : n2;
+        if (needsCanonicalFlip) {
+          flippedMemberIds.add(id);
+        }
+        let cleanLabel = String(m.label || `${finalN1.label}-${finalN2.label}`);
+        if (needsCanonicalFlip && cleanLabel === `${n1.label}-${n2.label}`) {
+          cleanLabel = `${finalN1.label}-${finalN2.label}`;
+        }
         const defaultMemberType = rawParsed.structureType === "truss" ? "truss" : "beam";
         return {
           ...m,
           id,
-          label: String(m.label || `${n1.label}-${n2.label}`),
-          startNodeId: sId,
-          endNodeId: eId,
+          label: cleanLabel,
+          startNodeId: finalStartId,
+          endNodeId: finalEndId,
           E: Number(m.E) > 0 ? Number(m.E) : 200,
           A: Number(m.A) > 0 ? Number(m.A) : 53.8,
           I: Number(m.I) > 0 ? Number(m.I) : 8356,
@@ -2745,7 +2782,8 @@ CRITICAL RULES:
         if (!trimmed) return void 0;
         return memberLookup.get(trimmed.toLowerCase()) || memberLookup.get(normKey(trimmed));
       };
-      const cleanPointLoads = (Array.isArray(rawParsed.pointLoads) ? rawParsed.pointLoads : []).map((l) => {
+      const promotedNodalLoads = [];
+      const cleanPointLoads = (Array.isArray(rawParsed.pointLoads) ? rawParsed.pointLoads : []).map((l, idx) => {
         const resolved = resolveMember(String(l.memberId || ""));
         const rawMag = Number(l.magnitude) || 0;
         if (!resolved || Math.abs(rawMag) <= 1e-4) return null;
@@ -2763,7 +2801,24 @@ CRITICAL RULES:
           else if (dirEnum === "left") finalDir = "right";
           else if (dirEnum === "right") finalDir = "left";
         }
-        const posRatio = Math.max(0, Math.min(1, Number(l.positionRatio ?? 0.5) || 0.5));
+        const rawPosRatio = Number(l.positionRatio);
+        let posRatio = Math.max(0, Math.min(1, Number.isFinite(rawPosRatio) ? rawPosRatio : 0.5));
+        if (flippedMemberIds.has(resolved.id)) {
+          posRatio = Number((1 - posRatio).toFixed(6));
+        }
+        if (posRatio <= 0.015 || posRatio >= 0.985) {
+          const targetNodeId = posRatio <= 0.015 ? resolved.startNodeId : resolved.endNodeId;
+          const { fx, fy } = resolvePointLoadVector(mag, angleDeg);
+          promotedNodalLoads.push({
+            id: String(l.id || `nl_pt_${idx + 1}`),
+            nodeId: targetNodeId,
+            fx: Number(fx.toFixed(4)),
+            fy: Number(fy.toFixed(4)),
+            mz: 0,
+            label: l.label ? String(l.label) : void 0
+          });
+          return null;
+        }
         return {
           ...l,
           memberId: resolved.id,
@@ -2794,10 +2849,19 @@ CRITICAL RULES:
           else if (direction === "left") direction = "right";
           else if (direction === "right") direction = "left";
         }
-        let startRatio = Math.max(0, Math.min(1, Number(l.startRatio ?? 0)));
-        let endRatio = Math.max(0, Math.min(1, Number(l.endRatio ?? 1)));
+        const rawStartRatio = Number(l.startRatio);
+        const rawEndRatio = Number(l.endRatio);
+        let startRatio = Math.max(0, Math.min(1, Number.isFinite(rawStartRatio) ? rawStartRatio : 0));
+        let endRatio = Math.max(0, Math.min(1, Number.isFinite(rawEndRatio) ? rawEndRatio : 1));
         if (startRatio > endRatio) {
           [startRatio, endRatio] = [endRatio, startRatio];
+          [sMag, eMag] = [eMag, sMag];
+        }
+        if (flippedMemberIds.has(resolved.id)) {
+          const flippedStart = Number((1 - endRatio).toFixed(6));
+          const flippedEnd = Number((1 - startRatio).toFixed(6));
+          startRatio = flippedStart;
+          endRatio = flippedEnd;
           [sMag, eMag] = [eMag, sMag];
         }
         return {
@@ -2814,7 +2878,12 @@ CRITICAL RULES:
         const resolved = resolveMember(String(l.memberId || ""));
         const mag = Number(l.magnitude) || 0;
         if (!resolved || Math.abs(mag) <= 1e-4) return null;
-        return { ...l, memberId: resolved.id, magnitude: mag };
+        const rawPosRatio = Number(l.positionRatio);
+        let posRatio = Math.max(0, Math.min(1, Number.isFinite(rawPosRatio) ? rawPosRatio : 0.5));
+        if (flippedMemberIds.has(resolved.id)) {
+          posRatio = Number((1 - posRatio).toFixed(6));
+        }
+        return { ...l, memberId: resolved.id, positionRatio: posRatio, magnitude: mag };
       }).filter((l) => l !== null);
       const flexuralMemberIds = /* @__PURE__ */ new Set([
         ...cleanPointLoads.map((l) => l.memberId),
@@ -2829,7 +2898,7 @@ CRITICAL RULES:
           m.memberType = isVertical ? "column" : "beam";
         }
       }
-      const cleanNodalLoads = (Array.isArray(rawParsed.nodalLoads) ? rawParsed.nodalLoads : []).map((l) => {
+      const rawCleanNodalLoads = (Array.isArray(rawParsed.nodalLoads) ? rawParsed.nodalLoads : []).map((l) => {
         const resolved = resolveNodeId(String(l.nodeId || ""));
         const fx = Number(l.fx) || 0;
         const fy = Number(l.fy) || 0;
@@ -2837,6 +2906,15 @@ CRITICAL RULES:
         if (!resolved || Math.hypot(fx, fy, mz) <= 1e-4) return null;
         return { ...l, nodeId: resolved, fx, fy, mz };
       }).filter((l) => l !== null);
+      const cleanNodalLoads = [...rawCleanNodalLoads];
+      for (const promoted of promotedNodalLoads) {
+        const duplicate = cleanNodalLoads.some(
+          (nl) => nl.nodeId === promoted.nodeId && Math.hypot(nl.fx - promoted.fx, nl.fy - promoted.fy, nl.mz - promoted.mz) < 0.05
+        );
+        if (!duplicate) {
+          cleanNodalLoads.push(promoted);
+        }
+      }
       return {
         rawParsed,
         cleanNodes,
@@ -2873,7 +2951,7 @@ CRITICAL RULES:
           id: String(l.id || `p${i + 1}`),
           type: "point",
           memberId: String(l.memberId),
-          positionRatio: Number(l.positionRatio) || 0.5,
+          positionRatio: Number.isFinite(Number(l.positionRatio)) ? Number(l.positionRatio) : 0.5,
           magnitude: Number(l.magnitude) || 0,
           angleDeg: Number(l.angleDeg ?? 90),
           direction: l.direction || void 0,
@@ -2883,8 +2961,8 @@ CRITICAL RULES:
           id: String(l.id || `d${i + 1}`),
           type: "distributed",
           memberId: String(l.memberId),
-          startRatio: Number(l.startRatio) || 0,
-          endRatio: Number(l.endRatio ?? 1),
+          startRatio: Number.isFinite(Number(l.startRatio)) ? Number(l.startRatio) : 0,
+          endRatio: Number.isFinite(Number(l.endRatio)) ? Number(l.endRatio) : 1,
           startMag: Number(l.startMag) || 0,
           endMag: Number(l.endMag) || 0,
           direction: l.direction || "down",
@@ -2894,7 +2972,7 @@ CRITICAL RULES:
           id: String(l.id || `ml${i + 1}`),
           type: "moment",
           memberId: String(l.memberId),
-          positionRatio: Number(l.positionRatio) || 0.5,
+          positionRatio: Number.isFinite(Number(l.positionRatio)) ? Number(l.positionRatio) : 0.5,
           magnitude: Number(l.magnitude) || 0,
           label: l.label ? String(l.label) : void 0
         })),
@@ -3004,7 +3082,7 @@ CRITICAL RULES:
                 const qys = pts.map((p) => p.y);
                 const qw = Math.max(...qxs) - Math.min(...qxs);
                 const qh = Math.max(...qys) - Math.min(...qys);
-                if (qw > 0.25 && qh > 0.25 && qw <= Math.max(4.5, spanX * 0.56) && qh <= Math.max(3.5, spanY * 0.35)) {
+                if (qw > 0.25 && qh > 0.25 && qw <= Math.max(4.5, spanX * 0.56) && qh <= 2.8) {
                   const quadLabel = `[${pts.map((p) => `${p.label}(${p.x},${p.y})`).join(" - ")}]`;
                   if (!hasDiagBD && !hasDiagAC) {
                     unbracedQuads.push(quadLabel);
@@ -3186,6 +3264,32 @@ CRITICAL RULES:
           `CONSISTENCY ERROR: Problem describes an upward load ("ke atas"), but no load has upward fy>0 or direction="up" / angleDeg=-90!`
         );
       }
+      if (clean.cleanPointLoads.length > 0) {
+        const missingJointLoads = clean.cleanNodes.filter((n) => {
+          if (n.support !== "none") return false;
+          const lbl = n.label.trim().toLowerCase();
+          if (lbl.length !== 1 || !/^[a-z]$/.test(lbl)) return false;
+          const mentionsJointLoad = new RegExp(`(?:titik|simpul|joint|di|pada)\\s+${lbl}\\b[^.;\\n]{0,40}\\bkn\\b`, "i").test(descText);
+          if (!mentionsJointLoad) return false;
+          return !clean.cleanNodalLoads.some((nl) => nl.nodeId === n.id);
+        });
+        if (missingJointLoads.length > 0) {
+          consistencyPenalty += 140;
+          issues.push(
+            `CONSISTENCY ERROR: Problem text states a concentrated force acting directly at joint(s) ${missingJointLoads.map((n) => `${n.label}(${n.id})`).join(", ")}, but nodalLoads has no load there while pointLoads is non-empty. Move any joint-aligned force into nodalLoads!`
+          );
+        }
+      }
+      const supportNodes = clean.cleanNodes.filter((n) => n.support !== "none");
+      if (stype !== "truss" && supportNodes.length >= 2 && supportNodes.every((n) => Math.abs(n.y) < 0.05) && /\bkolom\b[^.\n]{0,40}\b(\d+(?:[.,]\d+)?)\s*m\b/i.test(descText)) {
+        const colHeights = [...descText.matchAll(/\bkolom\b[^.\n]{0,40}\b(\d+(?:[.,]\d+)?)\s*m\b/gi)].map((m) => Number(m[1].replace(",", "."))).filter((v) => Number.isFinite(v) && v > 0);
+        if (colHeights.some((ch) => Math.abs(ch - maxY) > 0.5)) {
+          consistencyPenalty += 120;
+          issues.push(
+            `CONSISTENCY ERROR: Text mentions a column height (${colHeights.join("m, ")}m) different from frame elevation maxY=${maxY}m, yet ALL supports are placed at y=0! Check if one support rests at a higher elevation (e.g. y = ${maxY} - ${colHeights[0]}).`
+          );
+        }
+      }
       const score = (solverValid && maxDeflMM <= 250 ? 1e3 : 0) + (totalExtractedLoads > 0 ? 120 : -300) - consistencyPenalty + (isolated.length === 0 ? 150 : -isolated.length * 35) + (components <= 1 ? 120 : -components * 50) - (underConnectedTruss ? 450 : 0) - unbracedQuads.length * 40 - collinearUnbraced.length * 40 - crossingFloorBars.length * 50;
       return {
         issues,
@@ -3309,16 +3413,19 @@ Additional user text / context:
 ${problemText && problemText.trim() ? problemText : "(None provided \u2014 extract EVERYTHING purely from the uploaded photo/PDF)"}`
     });
     const runPipeline = async () => {
+      const pipelineDeadlineMs = reqStartMs + (isVercelServerless ? 44e3 : 52e3);
       const { result: response1, modelUsed: modelUsed1 } = await runWithModelFallbackAndRetry(
         (modelName) => generateWithActiveTransport({
           model: modelName,
           contents: { parts },
           config: {
-            thinkingConfig: { thinkingLevel: modelName === PRIMARY_MODEL ? "MEDIUM" : "LOW" },
+            thinkingConfig: { thinkingLevel: "MEDIUM" },
             responseMimeType: "application/json",
             responseSchema: recognitionSchema
           }
-        })
+        }),
+        void 0,
+        pipelineDeadlineMs
       );
       const parsed1 = JSON.parse((response1.text ?? "{}").trim());
       let finalClean = sanitizeRecognized(parsed1);
@@ -3329,19 +3436,17 @@ ${problemText && problemText.trim() ? problemText : "(None provided \u2014 extra
         `AI OCR Pass-1 (${Date.now() - reqStartMs}ms) loads: nodal=${finalClean.cleanNodalLoads.length}, point=${finalClean.cleanPointLoads.length}, dist=${finalClean.cleanDistLoads.length}, moment=${finalClean.cleanMomentLoads.length}, members=${finalClean.cleanMembers.length}/${finalClean.cleanNodes.length}, score=${bestAudit.score}`
       );
       const isRasterImage = Boolean(hasImage && (!mimeType || mimeType.startsWith("image/")));
-      const stypePass1 = String(finalClean.rawParsed.structureType || "");
       const hasPass1Issues = bestAudit.issues.length > 0 || bestAudit.isolatedCount > 0 || bestAudit.components > 1 || !bestAudit.solverValid || pass1Loads === 0;
-      const inTrafficCooldown = Date.now() < primaryCooldownUntil;
-      const shouldRunPass2 = hasPass1Issues || isRasterImage && stypePass1 !== "truss" && !inTrafficCooldown && Date.now() - reqStartMs < 15e3;
+      const shouldRunPass2 = hasPass1Issues;
       for (let pass = 2; pass <= 3 && hasImage; pass += 1) {
         if (pass === 2 && !shouldRunPass2) {
           break;
         }
         const elapsedMs = Date.now() - reqStartMs;
         const severeTopologyBroken = bestAudit.isolatedCount > 0 || bestAudit.components > 1 || !bestAudit.solverValid || bestAudit.issues.length > 0;
-        const vercelCutoffMs = pass === 2 && severeTopologyBroken ? 42e3 : pass === 2 ? 32e3 : 45e3;
-        if (isVercelServerless && elapsedMs > vercelCutoffMs) {
-          console.warn(`AI OCR skipping Pass-${pass} at ${elapsedMs}ms to stay within Vercel execution budget.`);
+        const passCutoffMs = pass === 2 && severeTopologyBroken ? isVercelServerless ? 38e3 : 44e3 : pass === 2 ? isVercelServerless ? 24e3 : 28e3 : isVercelServerless ? 4e4 : 46e3;
+        if (elapsedMs > passCutoffMs) {
+          console.warn(`AI OCR skipping Pass-${pass} at ${elapsedMs}ms to stay fast.`);
           break;
         }
         if (pass === 3 && bestAudit.issues.length === 0) {
@@ -3356,11 +3461,15 @@ ${problemText && problemText.trim() ? problemText : "(None provided \u2014 extra
         console.warn(`AI OCR Pass-${pass} visual & physics verification (${issueSummary.length} flags)`);
         const wireframePart = isRasterImage ? buildWireframePreviewPart(finalClean) : null;
         const membersAreCriticallyIncomplete = bestAudit.isolatedCount > 0 || bestAudit.components > 1 || finalClean.cleanNodes.length >= 6 && finalClean.cleanMembers.length < Math.round(finalClean.cleanNodes.length * 1.25);
+        const supportsElevationSummary = finalClean.cleanNodes.filter((n) => n.support !== "none").map((n) => `${n.label}(x=${n.x}, y=${n.y}, ${n.support})`).join(", ");
         const repairPrompt = `VISUAL FIDELITY & PHYSICS VERIFICATION PASS #${pass}:
 ${wireframePart ? `You are given TWO IMAGES: Image 1 is the user's ORIGINAL problem photo. Image 2 is the CAD WIREFRAME RECONSTRUCTION of your previous JSON (coordinate grid in meters, horizontal/vertical bars=black, "\\" diagonals (top-left->bottom-right)=BLUE, "/" diagonals (bottom-left->top-right)=ORANGE, RED circles around any disconnected joint missing bars, green triangles=pin, blue circles=roller, red arrows=concentrated P/nodal loads with values, amber arrows=distributed load Q, purple curved arcs=concentrated moment M).` : ""}
 Compare Image 1 vs Image 2 carefully bar-by-bar, joint-by-joint, load-by-load, and moment-by-moment:
 
-${issueSummary.length > 0 ? `Detected engineering/geometry warnings to FIX NOW:
+${supportsElevationSummary ? `Supports & Elevations currently in Image 2 (CHECK Y ELEVATION OF EVERY SUPPORT against Image 1 vertical dimensions \u2014 e.g., if left height is 8 m and right column is 4 m, right support is y=4, NEVER y=0!):
+  ${supportsElevationSummary}
+
+` : ""}${issueSummary.length > 0 ? `Detected engineering/geometry warnings to FIX NOW:
 ${issueSummary.map((iss, idx) => `${idx + 1}. ${iss}`).join("\n")}
 ` : ""}${bestAudit.horizontalSummary.length > 0 ? `Horizontal floor/tie widths currently in Image 2 (verify tapered top widths vs Image 1 dimensions, e.g. 4m base tapering to 2m top):
 ${bestAudit.horizontalSummary.map((h) => `  - ${h}`).join("\n")}
@@ -3374,13 +3483,12 @@ ${bestAudit.diagSummary.map((d, idx) => `  ${idx + 1}. ${d}`).join("\n")}
    - Any RED circle in Image 2 marks an ISOLATED JOINT missing its bars! Trace EVERY column, horizontal floor beam, inter-tower tie link, and diagonal brace connecting ALL joints!
    - EVERY bay diagonal MUST span ONLY 1 single bay (adjacent floor levels y_k -> y_{k+1}), NEVER jumping across an intermediate horizontal bar!
    - If Image 1 shows ONE diagonal ("/" ORANGE bottom-left->top-right OR "\\" BLUE top-left->bottom-right) in a bay, match that exact direction; if Image 1 visibly shows TWO crossing diagonals ("X") in a bay, keep BOTH!
-3. EXACT DIMENSION & CHORD GEOMETRY: Verify X and Y coordinates strictly match the dimension lines in Image 1 (tapered outer chords, support V-legs & centerlines, e.g. 2@2m = 4m, 3@2m = 6m, 7@2m = 14m).
-4. SUPPORTS: Verify green pins vs blue rollers vs fixed blocks match Image 1, and do NOT add phantom lateral arrows at y=0 supports unless explicitly drawn in Image 1.
-5. COMPLETE EXTERNAL LOADS & CONCENTRATED MOMENTS AUDIT (CRITICAL!):
-   Compare EVERY load in Image 1 against the red/amber/purple load markings in Image 2 AND the previous load arrays below:
-   - TOP CHORD & CANTILEVER LOADS: Are ALL downward/angled arrows at top joints and ALL distributed loads (q kN/m) present in "nodalLoads" / "distributedLoads"?
-   - BOTTOM CHORD HANGING/POINTING LOADS: Check BELOW bottom joints for downward arrows (fy negative).
-   - COLUMN & BEAM POINT LOADS: Check vertical columns and beams for mid-span arrows ("pointLoads" with exact direction AND angleDeg: "right"/0=\u2192, "down"/90=\u2193, "left"/180=\u2190, "up"/-90=\u2191).
+3. EXACT DIMENSION, ELEVATION & CHORD GEOMETRY: Verify X and Y coordinates strictly match EVERY dimension line in Image 1 (unequal column heights e.g. 8 m left vs 4 m right, tapered outer chords, support V-legs & centerlines, e.g. 2@2m = 4m, 3@2m = 6m, 7@2m = 14m).
+4. SUPPORTS: Verify green pins vs blue rollers vs fixed blocks match Image 1, and do NOT add phantom lateral arrows at supports unless explicitly drawn in Image 1.
+5. COMPLETE EXTERNAL LOADS & EXACT JOINT/MEMBER POSITION AUDIT (CRITICAL!):
+   Compare EVERY load arrow in Image 1 against the red/amber/purple load markings in Image 2 AND the previous load arrays below:
+   - JOINT-ALIGNED vs MID-SPAN: Check dashed dimension lines and joint letters! If an arrow points directly ON a labeled joint (C, D, etc.) or aligns with a span dimension divider (e.g. 5 m | 3 m | 2 m), put it in "nodalLoads" at that exact node \u2014 NEVER misplace it at positionRatio=0.5 mid-span!
+   - ARROWHEAD DIRECTION: Verify \u2191 ("up", angleDeg:-90, fy>0) vs \u2193 ("down", angleDeg:90, fy<0) vs \u2192 ("right", angleDeg:0, fx>0) vs \u2190 ("left", angleDeg:180, fx<0). NEVER flip \u2191 and \u2193!
    - DISTRIBUTED LOAD DIRECTIONS: Vertical downward loads use direction:"down" (\u2193); horizontal leftward wind loads use direction:"left" (\u2190); horizontal rightward wind loads use direction:"right" (\u2192); upward UDLs use direction:"up" (\u2191).
    - CONCENTRATED MOMENT ARCS (CW / CCW): Any curved kN\xB7m arrow goes in "momentLoads" (or nodalLoads.mz) negative for CLOCKWISE, positive for COUNTER-CLOCKWISE. Members carrying mid-span loads/moments must use memberType="beam" or "column".
 
@@ -3411,7 +3519,8 @@ ${instruction}`;
                 responseSchema: recognitionSchema
               }
             }),
-            bestAudit.issues.length > 0 ? void 0 : finalModelUsed
+            bestAudit.issues.length > 0 ? void 0 : finalModelUsed,
+            pipelineDeadlineMs
           );
           const parsedNext = JSON.parse((responseNext.text ?? "{}").trim());
           const cleanNext = sanitizeRecognized(parsedNext);
