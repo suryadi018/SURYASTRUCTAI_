@@ -584,3 +584,82 @@ test('Upward distributed load produces negative uplift reactions and hogging mom
   assert.ok(Math.abs(resUp.extrema.minM + resDown.extrema.maxM) < 1e-2, 'Upward UDL minM should mirror downward UDL maxM');
 });
 
+test('AI recognize deduplicates overlapping collinear spanning members and remaps distributed/point loads accurately', async () => {
+  const { handleAiRecognize, setGeminiTransport } = await import('../../server/aiHandlers');
+  process.env.GEMINI_API_KEY = process.env.GEMINI_API_KEY || 'test-key';
+  let transportCalls = 0;
+
+  setGeminiTransport(async () => {
+    transportCalls += 1;
+    return {
+      text: JSON.stringify({
+        isReadable: true,
+        title: 'Balok Sederhana AB-BC dengan Beban Merata & Titik',
+        structureType: 'beam',
+        materialName: 'Baja BJ-37',
+        extractedProblemText: 'Balok A-B-C bentang 8 m dengan sendi A, rol C, UDL 10 kN/m penuh, dan P = 20 kN di x = 6 m.',
+        assumptions: ['Profil WF standar'],
+        nodes: [
+          { id: 'nA', label: 'A', x: 0, y: 0, support: 'pin' },
+          { id: 'nB', label: 'B', x: 4, y: 0, support: 'none' },
+          { id: 'nC', label: 'C', x: 8, y: 0, support: 'roller' },
+        ],
+        members: [
+          // Redundant full-span bar AC overlapping sub-bars AB and BC
+          { id: 'mAC', label: 'AC', startNodeId: 'nA', endNodeId: 'nC', memberType: 'beam' },
+          { id: 'mAB', label: 'AB', startNodeId: 'nA', endNodeId: 'nB', memberType: 'beam' },
+          { id: 'mBC', label: 'BC', startNodeId: 'nB', endNodeId: 'nC', memberType: 'beam' },
+        ],
+        pointLoads: [
+          { id: 'pl1', memberId: 'mAC', positionRatio: 0.75, magnitude: 20, angleDeg: 90, direction: 'down' },
+        ],
+        distributedLoads: [
+          { id: 'dl1', memberId: 'mAC', startRatio: 0, endRatio: 1, startMag: 10, endMag: 10, direction: 'down' },
+        ],
+        momentLoads: [],
+        nodalLoads: [],
+      }),
+    };
+  });
+
+  let statusCode = 0;
+  let body: Record<string, unknown> = {};
+  try {
+    await handleAiRecognize(
+      {
+        method: 'POST',
+        body: {
+          problemText: 'Balok A-B-C bentang 8m, q=10 kN/m, P=20 kN di 6m',
+          bypassCache: true,
+        },
+      },
+      {
+        status(code: number) {
+          statusCode = code;
+          return this;
+        },
+        json(payload: unknown) {
+          body = payload as Record<string, unknown>;
+        },
+      }
+    );
+  } finally {
+    setGeminiTransport(null);
+  }
+
+  assert.equal(statusCode, 200);
+  assert.equal(transportCalls, 1, 'Clean beam model should solve in 1 fast pass');
+  const outMembers = body.members as Array<{ id: string }>;
+  assert.equal(outMembers.length, 2, 'Redundant overlapping spanning bar mAC must be removed');
+  assert.ok(!outMembers.some((m) => m.id === 'mAC'));
+
+  const outPoints = body.pointLoads as Array<{ memberId: string; positionRatio: number; magnitude: number }>;
+  assert.equal(outPoints.length, 1);
+  assert.equal(outPoints[0].memberId, 'mBC');
+  assert.ok(Math.abs(outPoints[0].positionRatio - 0.5) < 1e-4, '0.75 on AC (8m) = 0.5 on BC (4m)');
+
+  const outDists = body.distributedLoads as Array<{ memberId: string; startMag: number; endMag: number }>;
+  assert.equal(outDists.length, 2, 'UDL across AC should remap cleanly across both sub-spans AB and BC');
+});
+
+

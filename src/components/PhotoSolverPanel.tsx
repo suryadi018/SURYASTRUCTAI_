@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Upload,
   Camera,
@@ -94,10 +94,23 @@ export function PhotoSolverPanel({
   const [recognitionHint, setRecognitionHint] = useState<string | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+
+  useEffect(() => {
+    if (!isRecognizing) {
+      setElapsedSec(0);
+      return undefined;
+    }
+    const start = Date.now();
+    const id = window.setInterval(() => {
+      setElapsedSec((Date.now() - start) / 1000);
+    }, 150);
+    return () => window.clearInterval(id);
+  }, [isRecognizing]);
 
   const handleFile = (file: File) => {
     setAiError(null);
@@ -111,7 +124,7 @@ export function PhotoSolverPanel({
       if (file.type.startsWith('image/')) {
         const img = new Image();
         img.onload = () => {
-          const maxDim = 1360;
+          const maxDim = 1280;
           const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
           const targetW = Math.round(img.width * scale);
           const targetH = Math.round(img.height * scale);
@@ -128,13 +141,13 @@ export function PhotoSolverPanel({
             compressedUrl =
               outMime === 'image/png'
                 ? canvas.toDataURL('image/png')
-                : canvas.toDataURL('image/jpeg', 0.9);
-            // Convert large PNG screenshots (> ~380 KB) to crisp JPEG for faster AI Vision tokenization
-            if (compressedUrl.length > 380_000) {
+                : canvas.toDataURL('image/jpeg', 0.88);
+            // Convert large PNG screenshots (> ~260 KB) to crisp JPEG for much faster AI Vision upload & tokenization
+            if (compressedUrl.length > 260_000) {
               outMime = 'image/jpeg';
-              compressedUrl = canvas.toDataURL('image/jpeg', 0.9);
-              if (compressedUrl.length > 900_000) {
-                compressedUrl = canvas.toDataURL('image/jpeg', 0.82);
+              compressedUrl = canvas.toDataURL('image/jpeg', 0.88);
+              if (compressedUrl.length > 750_000) {
+                compressedUrl = canvas.toDataURL('image/jpeg', 0.8);
               }
             }
           }
@@ -598,16 +611,32 @@ export function PhotoSolverPanel({
             {uploadedPreview ? (
               <div className="space-y-3">
                 {uploadedMime === 'application/pdf' ? (
-                  <div className="py-6 px-4 rounded-lg bg-slate-100 dark:bg-slate-900 text-sm font-medium text-slate-700 dark:text-slate-300">
+                  <div className="relative overflow-hidden py-6 px-4 rounded-lg bg-slate-100 dark:bg-slate-900 text-sm font-medium text-slate-700 dark:text-slate-300">
                     Dokumen PDF soal siap diproses AI OCR
+                    {isRecognizing && (
+                      <div className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-cyan-400 shadow-[0_0_14px_rgba(34,211,238,0.9)] animate-scan-vertical" />
+                    )}
                   </div>
                 ) : (
-                  <img
-                    src={uploadedPreview}
-                    alt="Pratinjau gambar soal struktur"
-                    referrerPolicy="no-referrer"
-                    className="max-h-48 mx-auto rounded-lg object-contain border border-slate-200 dark:border-slate-700"
-                  />
+                  <div className="relative inline-block mx-auto rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700">
+                    <img
+                      src={uploadedPreview}
+                      alt="Pratinjau gambar soal struktur"
+                      referrerPolicy="no-referrer"
+                      className={`max-h-52 mx-auto object-contain transition-opacity duration-200 ${
+                        isRecognizing ? 'opacity-80' : 'opacity-100'
+                      }`}
+                    />
+                    {isRecognizing && (
+                      <div className="pointer-events-none absolute inset-0">
+                        <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-transparent via-cyan-400 to-transparent shadow-[0_0_16px_rgba(34,211,238,0.95)] animate-scan-vertical" />
+                        <span className="absolute top-1.5 left-1.5 w-3.5 h-3.5 border-t-2 border-l-2 border-cyan-400" />
+                        <span className="absolute top-1.5 right-1.5 w-3.5 h-3.5 border-t-2 border-r-2 border-cyan-400" />
+                        <span className="absolute bottom-1.5 left-1.5 w-3.5 h-3.5 border-b-2 border-l-2 border-cyan-400" />
+                        <span className="absolute bottom-1.5 right-1.5 w-3.5 h-3.5 border-b-2 border-r-2 border-cyan-400" />
+                      </div>
+                    )}
+                  </div>
                 )}
                 <div className="flex flex-wrap items-center justify-center gap-3">
                   <button
@@ -851,11 +880,16 @@ export function PhotoSolverPanel({
           )}
 
           {isRecognizing ? (
-            <div className="flex-1 flex flex-col items-center justify-center py-14 px-6 rounded-xl border border-cyan-500/30 bg-cyan-500/5 text-center space-y-3 relative overflow-hidden">
-              <div className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-cyan-400/10 to-transparent animate-scan-sweep" />
+            <div className="flex-1 flex flex-col items-center justify-center py-14 px-6 rounded-xl border border-cyan-500/35 bg-cyan-500/5 text-center space-y-3 relative overflow-hidden">
+              <div className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-cyan-400/15 to-transparent animate-scan-sweep" />
               <Loader2 className="w-8 h-8 text-cyan-500 animate-spin" />
               <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Merekonstruksi Model Struktur Secara Otomatis...
+              </p>
+              <p className="text-xs font-mono text-cyan-600 dark:text-cyan-400">
+                {elapsedSec < 3.5
+                  ? `Tahap 1/2 · Memindai simpul, dimensi & beban (${elapsedSec.toFixed(1)}d)`
+                  : `Tahap 2/2 · Memverifikasi kestabilan & keseimbangan CAD (${elapsedSec.toFixed(1)}d)`}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md">
                 {recognitionHint ||

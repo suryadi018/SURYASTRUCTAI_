@@ -1,10 +1,15 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
+  browserPopupRedirectResolver,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
-  signInWithPopup,
-  signOut,
   onAuthStateChanged,
+  setPersistence,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
   type User,
 } from 'firebase/auth';
 import {
@@ -110,16 +115,58 @@ export function isUserAdmin(user: User | null | undefined): boolean {
   );
 }
 
+export function detectRestrictedInAppBrowser(): string | null {
+  if (typeof navigator === 'undefined') return null;
+  const ua = navigator.userAgent || '';
+  if (/BytedanceWebview|musical_ly|TikTok/i.test(ua)) return 'TikTok';
+  if (/Instagram/i.test(ua)) return 'Instagram';
+  if (/FBAN|FBAV|FB_IAB/i.test(ua)) return 'Facebook';
+  if (/\bLine\//i.test(ua)) return 'LINE';
+  return null;
+}
+
+export function formatFirestoreUserMessage(error: unknown, fallback: string): string {
+  const raw = error instanceof Error ? error.message : String(error || '');
+  let parsedError = raw;
+  try {
+    const start = raw.indexOf('{');
+    if (start !== -1) {
+      const obj = JSON.parse(raw.slice(start)) as { error?: string; operationType?: string };
+      if (obj?.error) parsedError = obj.error;
+    }
+  } catch {
+    // keep raw
+  }
+  const lower = parsedError.toLowerCase();
+  if (lower.includes('permission') || lower.includes('insufficient')) {
+    return 'Akses ditolak oleh aturan keamanan atau status akun sudah berubah. Coba muat ulang halaman atau hubungi Admin Surya.';
+  }
+  if (lower.includes('offline') || lower.includes('network') || lower.includes('unavailable')) {
+    return 'Koneksi ke server database sedang terganggu/offline. Periksa internet Anda lalu coba lagi.';
+  }
+  return parsedError || fallback;
+}
+
 export function formatGoogleAuthError(error: unknown): string {
   const code = (error as { code?: string })?.code || '';
   const msg = error instanceof Error ? error.message : String(error || '');
   const host = typeof window !== 'undefined' ? window.location.hostname : 'domain-ini';
+  const webViewApp = detectRestrictedInAppBrowser();
 
+  if (
+    webViewApp &&
+    (code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/popup-blocked' ||
+      code === 'auth/internal-error' ||
+      msg.toLowerCase().includes('disallowed_useragent'))
+  ) {
+    return `Browser bawaan ${webViewApp} membatasi Login Google. Ketuk tombol "Salin Link Web" di bawah lalu buka langsung di Google Chrome atau Safari.`;
+  }
   if (code === 'auth/unauthorized-domain') {
     return `Domain "${host}" belum diizinkan di Firebase Authentication. Buka Firebase Console → Authentication → Settings → Authorized domains, lalu tambahkan "${host}".`;
   }
   if (code === 'auth/popup-blocked') {
-    return 'Jendela pop-up login Google diblokir oleh browser. Izinkan pop-up untuk situs ini lalu klik "Masuk dengan Google" lagi.';
+    return 'Jendela pop-up login Google diblokir oleh browser. Izinkan pop-up untuk situs ini atau buka di Chrome/Safari lalu klik "Masuk dengan Google" lagi.';
   }
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
     return 'Jendela login Google ditutup sebelum proses selesai. Klik "Masuk dengan Google" lalu pilih akun Google Anda.';
@@ -127,13 +174,71 @@ export function formatGoogleAuthError(error: unknown): string {
   if (code === 'auth/operation-not-allowed') {
     return 'Login Google belum diaktifkan di Firebase Console (Authentication → Sign-in method → Google).';
   }
-  if (code === 'auth/network-request-failed') {
-    return 'Koneksi jaringan bermasalah saat menghubungi Google Sign-In. Periksa koneksi internet Anda lalu coba lagi.';
+  if (code === 'auth/account-exists-with-different-credential') {
+    return 'Email Google ini sudah terdaftar dengan metode masuk berbeda. Gunakan akun Google yang sesuai.';
+  }
+  if (code === 'auth/user-disabled') {
+    return 'Akun Google ini dinonaktifkan oleh administrator.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Terlalu banyak percobaan login dalam waktu singkat. Tunggu 1 menit lalu coba lagi.';
+  }
+  if (code === 'auth/web-storage-unsupported') {
+    return 'Browser ini memblokir penyimpanan/cookie yang dibutuhkan Login Google. Aktifkan cookie atau buka di Chrome/Safari mode normal (bukan Incognito).';
+  }
+  if (code === 'auth/operation-not-supported-in-this-environment') {
+    return 'Lingkungan browser ini tidak mendukung pop-up Login Google. Buka link situs di Google Chrome atau Safari mode normal.';
+  }
+  if (code === 'auth/network-request-failed' || code === 'auth/internal-error') {
+    return 'Koneksi ke server Google Login terputus atau diblokir ekstensi/AdBlock. Periksa internet Anda atau buka di Chrome/Safari lalu coba lagi.';
   }
   return `Gagal login Google${code ? ` (${code})` : ''}: ${msg}`;
 }
 
-export const signInWithGoogle = () => signInWithPopup(auth, googleProvider);
+let googleSignInInFlight: Promise<unknown> | null = null;
+
+export async function signInWithGoogle() {
+  if (googleSignInInFlight) {
+    return googleSignInInFlight;
+  }
+  const run = async () => {
+    try {
+      await setPersistence(auth, browserLocalPersistence);
+    } catch {
+      // Fallback gracefully in strict storage contexts
+    }
+    try {
+      return await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      const isTopWindow = typeof window !== 'undefined' && window.self === window.top;
+      const isAiStudioPreviewHost =
+        typeof window !== 'undefined' && /\.run\.app$/i.test(window.location.hostname);
+      // On standalone domains (e.g. Vercel mobile browsers) where popup is blocked, seamlessly fall back to redirect
+      if (code === 'auth/popup-blocked' && isTopWindow && !isAiStudioPreviewHost) {
+        await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
+        return null;
+      }
+      throw err;
+    }
+  };
+  googleSignInInFlight = run().finally(() => {
+    googleSignInInFlight = null;
+  });
+  return googleSignInInFlight;
+}
+
+export async function completeGoogleRedirectSignIn(): Promise<void> {
+  try {
+    await getRedirectResult(auth, browserPopupRedirectResolver);
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code && code !== 'auth/null-user') {
+      throw err;
+    }
+  }
+}
+
 export const signOutUser = () => signOut(auth);
 export { onAuthStateChanged, type User };
 
@@ -247,11 +352,14 @@ export async function syncUserProfileOnLogin(user: User): Promise<Partial<Studen
   try {
     const ref = doc(db, 'users', user.uid);
     const snap = await getDoc(ref);
+    const safeEmail = (user.email || 'user@example.com').trim().slice(0, 256) || 'user@example.com';
+    const safeDisplayName =
+      (user.displayName || 'Engineering Student').trim().slice(0, 120) || 'Engineering Student';
     if (!snap.exists()) {
       await setDoc(ref, {
         uid: user.uid,
-        email: (user.email || 'user@example.com').slice(0, 256),
-        displayName: (user.displayName || 'Engineering Student').slice(0, 120),
+        email: safeEmail,
+        displayName: safeDisplayName,
         studentName: '',
         nim: '',
         course: '',
@@ -271,9 +379,11 @@ export async function syncUserProfileOnLogin(user: User): Promise<Partial<Studen
       ref,
       {
         uid: user.uid,
-        email: (user.email || d.email || 'user@example.com').slice(0, 256),
-        displayName: (user.displayName || d.displayName || 'Engineering Student').slice(0, 120),
-        createdAt: d.createdAt,
+        email: (user.email || d.email || 'user@example.com').trim().slice(0, 256) || 'user@example.com',
+        displayName:
+          (user.displayName || d.displayName || 'Engineering Student').trim().slice(0, 120) ||
+          'Engineering Student',
+        createdAt: d.createdAt instanceof Timestamp ? d.createdAt : serverTimestamp(),
         updatedAt: serverTimestamp(),
       },
       { merge: true }
@@ -326,7 +436,7 @@ export async function upsertUserProfile(
         ref,
         {
           ...baseData,
-          createdAt: snap.data().createdAt,
+          createdAt: existingData.createdAt instanceof Timestamp ? existingData.createdAt : serverTimestamp(),
         },
         { merge: true }
       );
@@ -418,7 +528,10 @@ export async function saveUserProject(
       model: modelClone,
       status: project.status,
       updatedAt: serverTimestamp(),
-      createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
+      createdAt:
+        existing.exists() && existing.data().createdAt instanceof Timestamp
+          ? existing.data().createdAt
+          : serverTimestamp(),
     };
     if (cleanSummary) {
       payload.summary = cleanSummary;
@@ -558,6 +671,10 @@ export async function startFiveDayTrial(user: User): Promise<UserSubscriptionRec
   const path = `subscriptions/${user.uid}`;
   try {
     const ref = doc(db, 'subscriptions', user.uid);
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      return mapSubscriptionSnap(user.uid, existing.data());
+    }
     await setDoc(ref, {
       uid: user.uid,
       email: (user.email || 'user@example.com').slice(0, 256),
@@ -690,6 +807,9 @@ export async function redeemActivationCode(user: User, rawCode: string): Promise
   }
 
   const subSnap = await getDoc(subRef);
+  if (subSnap.exists() && subSnap.data().plan === 'lifetime') {
+    throw new Error('Akun Google Anda sudah berstatus Akses Selamanya.');
+  }
   const batch = writeBatch(db);
   batch.update(codeRef, {
     used: true,

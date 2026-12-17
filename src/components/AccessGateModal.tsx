@@ -18,6 +18,8 @@ import {
   LIFETIME_PRICE_IDR,
   TRIAL_DURATION_DAYS,
   computeUniqueCode,
+  detectRestrictedInAppBrowser,
+  formatFirestoreUserMessage,
   formatGoogleAuthError,
   listUserPaymentRequests,
   redeemActivationCode,
@@ -68,9 +70,23 @@ export function AccessGateModal({
   const [voucherCode, setVoucherCode] = useState('');
   const [redeemingCode, setRedeemingCode] = useState(false);
   const [gateError, setGateError] = useState<string | null>(null);
+  const [slowLoading, setSlowLoading] = useState(false);
+  const restrictedBrowser = detectRestrictedInAppBrowser();
 
   const uniqueCode = user ? computeUniqueCode(user.uid) : 0;
   const totalTransferAmount = LIFETIME_PRICE_IDR + uniqueCode;
+
+  useEffect(() => {
+    if (!authReady || (user && subscriptionLoading && !isAdmin && !isUpgradeModalOnly)) {
+      const id = window.setTimeout(() => setSlowLoading(true), 3500);
+      return () => {
+        window.clearTimeout(id);
+        setSlowLoading(false);
+      };
+    }
+    setSlowLoading(false);
+    return undefined;
+  }, [authReady, user, subscriptionLoading, isAdmin, isUpgradeModalOnly]);
 
   useEffect(() => {
     if (user) {
@@ -104,7 +120,7 @@ export function AccessGateModal({
       onToast(`Trial gratis ${TRIAL_DURATION_DAYS} hari berhasil diaktifkan!`);
     } catch (err) {
       setGateError(
-        err instanceof Error ? err.message : 'Gagal mengaktifkan trial 5 hari.'
+        formatFirestoreUserMessage(err, 'Gagal mengaktifkan trial 5 hari.')
       );
     } finally {
       setStartingTrial(false);
@@ -142,7 +158,7 @@ export function AccessGateModal({
       onToast('Konfirmasi transfer DANA terkirim! Akun otomatis terbuka setelah diverifikasi.');
     } catch (err) {
       setGateError(
-        err instanceof Error ? err.message : 'Gagal mengirim konfirmasi transfer DANA.'
+        formatFirestoreUserMessage(err, 'Gagal mengirim konfirmasi transfer DANA.')
       );
     } finally {
       setSubmittingPayment(false);
@@ -160,7 +176,7 @@ export function AccessGateModal({
       onToast('Kode aktivasi valid! Akses SURYASTRUCT AI Selamanya aktif.');
       onCloseUpgradeModal?.();
     } catch (err) {
-      setGateError(err instanceof Error ? err.message : 'Gagal menukarkan kode aktivasi.');
+      setGateError(formatFirestoreUserMessage(err, 'Gagal menukarkan kode aktivasi.'));
     } finally {
       setRedeemingCode(false);
     }
@@ -168,12 +184,33 @@ export function AccessGateModal({
 
   if (!authReady || (user && subscriptionLoading && !isAdmin && !isUpgradeModalOnly)) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#070B14] text-slate-100 p-6">
-        <div className="text-center space-y-3">
-          <div className="w-10 h-10 mx-auto rounded-full border-2 border-cyan-500 border-t-transparent animate-spin" />
-          <p className="text-sm font-medium text-slate-300">
+      <div className="min-h-screen relative overflow-hidden flex items-center justify-center bg-[#070B14] text-slate-100 p-6">
+        <div aria-hidden="true" className="cad-ambient-grid absolute -inset-12 opacity-60 pointer-events-none" />
+        <div className="relative z-10 text-center space-y-4 max-w-sm">
+          <div className="w-11 h-11 mx-auto rounded-full border-2 border-cyan-500 border-t-transparent animate-spin" />
+          <p className="text-sm font-medium text-slate-200">
             Menghubungkan akun Google &amp; status langganan...
           </p>
+          {slowLoading && (
+            <div className="pt-2 flex flex-wrap items-center justify-center gap-2 animate-panel-enter">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-3.5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold"
+              >
+                Muat Ulang Status
+              </button>
+              {user && (
+                <button
+                  type="button"
+                  onClick={() => signOutUser()}
+                  className="px-3.5 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-200 text-xs font-medium"
+                >
+                  Ganti Akun Google
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -182,8 +219,14 @@ export function AccessGateModal({
   // Step 1: Wajib Login Google dulu
   if (!user) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#070B14] text-slate-100 p-4 sm:p-6">
-        <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 rounded-2xl border border-slate-800 bg-[#0C1322] overflow-hidden shadow-2xl">
+      <div className="min-h-screen relative overflow-hidden flex items-center justify-center bg-[#070B14] text-slate-100 p-4 sm:p-6">
+        <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
+          <div className="cad-ambient-grid absolute -inset-12 opacity-80" />
+          <div className="animate-aurora absolute -top-32 left-[-8%] w-[480px] h-[480px] rounded-full bg-cyan-500/12 blur-3xl" />
+          <div className="animate-aurora absolute -bottom-32 right-[-6%] w-[460px] h-[460px] rounded-full bg-blue-600/12 blur-3xl" />
+        </div>
+
+        <div className="relative z-10 w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 rounded-2xl border border-slate-800/90 bg-[#0C1322]/95 backdrop-blur-md overflow-hidden shadow-2xl shadow-cyan-950/30 animate-panel-enter">
           <div className="lg:col-span-6 p-6 sm:p-8 flex flex-col justify-between gap-6 border-b lg:border-b-0 lg:border-r border-slate-800">
             <div className="space-y-4">
               <div className="flex items-center gap-3.5">
@@ -231,6 +274,21 @@ export function AccessGateModal({
             </div>
 
             <div className="space-y-3">
+              {restrictedBrowser && (
+                <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-xs text-amber-200 space-y-2 leading-relaxed">
+                  <p>
+                    Anda membuka situs dari browser internal <strong>{restrictedBrowser}</strong>. Google sering memblokir login di dalam {restrictedBrowser} — disarankan buka link di Chrome atau Safari.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(window.location.href, 'Link situs')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px]"
+                  >
+                    <Copy className="w-3.5 h-3.5" /> Salin Link untuk Chrome / Safari
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={handleGoogleSignIn}
@@ -242,9 +300,20 @@ export function AccessGateModal({
               </button>
 
               {authError && (
-                <div className="p-3.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs text-rose-200 flex items-start gap-2.5 leading-relaxed">
-                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                  <span>{authError}</span>
+                <div className="p-3.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs text-rose-200 space-y-2 leading-relaxed">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <span>{authError}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2 pl-6">
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(window.location.href, 'Link web')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold text-[11px]"
+                    >
+                      <Copy className="w-3 h-3" /> Salin Link Web
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -269,17 +338,18 @@ export function AccessGateModal({
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover opacity-75 scale-105 animate-blueprint-drift"
             />
+            <div className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-cyan-400/20 to-transparent animate-scan-sweep" />
             {/* Animated Structural Force-Flow SVG Overlay */}
             <svg
               viewBox="0 0 420 220"
-              className="pointer-events-none absolute inset-0 w-full h-full opacity-75"
+              className="pointer-events-none absolute inset-0 w-full h-full opacity-80 animate-float-slow"
               aria-hidden="true"
             >
               <defs>
                 <linearGradient id="gateWaveGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#06b6d4" stopOpacity="0.1" />
-                  <stop offset="50%" stopColor="#38bdf8" stopOpacity="0.85" />
-                  <stop offset="100%" stopColor="#22d3ee" stopOpacity="0.2" />
+                  <stop offset="0%" stopColor="#06b6d4" stopOpacity="0.15" />
+                  <stop offset="50%" stopColor="#38bdf8" stopOpacity="0.9" />
+                  <stop offset="100%" stopColor="#22d3ee" stopOpacity="0.25" />
                 </linearGradient>
               </defs>
               <path
@@ -289,11 +359,14 @@ export function AccessGateModal({
                 strokeWidth="2.2"
                 className="animate-force-flow"
               />
+              <circle cx="110" cy="65" r="3.5" fill="#22d3ee" />
+              <circle cx="210" cy="115" r="3.5" fill="#38bdf8" />
+              <circle cx="310" cy="65" r="3.5" fill="#22d3ee" />
               <path
                 d="M 24 132 Q 115 162 210 132 T 396 132"
                 fill="none"
                 stroke="#38bdf8"
-                strokeOpacity="0.55"
+                strokeOpacity="0.6"
                 strokeWidth="1.6"
                 className="animate-beam-harmonic"
               />

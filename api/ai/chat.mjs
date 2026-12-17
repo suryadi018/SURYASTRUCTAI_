@@ -93,7 +93,7 @@ async function callGeminiRest(params) {
       },
       body: JSON.stringify(body),
       signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(
-        process.env.VERCEL ? params.model === PRIMARY_MODEL ? 14e3 : 25e3 : params.model === PRIMARY_MODEL ? 15e3 : 28e3
+        process.env.VERCEL ? params.model === PRIMARY_MODEL ? 1e4 : 2e4 : params.model === PRIMARY_MODEL ? 12e3 : 24e3
       ) : void 0
     });
     const rawText2 = await response.text();

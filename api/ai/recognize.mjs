@@ -2230,7 +2230,7 @@ async function callGeminiRest(params) {
       },
       body: JSON.stringify(body),
       signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(
-        process.env.VERCEL ? params.model === PRIMARY_MODEL ? 14e3 : 25e3 : params.model === PRIMARY_MODEL ? 15e3 : 28e3
+        process.env.VERCEL ? params.model === PRIMARY_MODEL ? 1e4 : 2e4 : params.model === PRIMARY_MODEL ? 12e3 : 24e3
       ) : void 0
     });
     const rawText2 = await response.text();
@@ -2762,6 +2762,56 @@ CRITICAL RULES:
           memberType: ["beam", "column", "truss"].includes(String(m.memberType)) ? String(m.memberType) : defaultMemberType
         };
       }).filter((m) => m !== null);
+      const redundantParentSubMap = /* @__PURE__ */ new Map();
+      const redundantParentIds = /* @__PURE__ */ new Set();
+      for (const m of cleanMembers) {
+        const a = validNodeMap.get(m.startNodeId);
+        const b = validNodeMap.get(m.endNodeId);
+        if (!a || !b) continue;
+        const ux = b.x - a.x;
+        const uy = b.y - a.y;
+        const lenSq = ux * ux + uy * uy;
+        const len = Math.sqrt(lenSq);
+        if (len < 1e-4) continue;
+        const collinearSegments = [];
+        for (const other of cleanMembers) {
+          if (other.id === m.id) continue;
+          const o1 = validNodeMap.get(other.startNodeId);
+          const o2 = validNodeMap.get(other.endNodeId);
+          if (!o1 || !o2) continue;
+          const t1 = ((o1.x - a.x) * ux + (o1.y - a.y) * uy) / lenSq;
+          const t2 = ((o2.x - a.x) * ux + (o2.y - a.y) * uy) / lenSq;
+          const perp1 = Math.abs((o1.x - a.x) * uy - (o1.y - a.y) * ux) / len;
+          const perp2 = Math.abs((o2.x - a.x) * uy - (o2.y - a.y) * ux) / len;
+          if (perp1 > 0.05 || perp2 > 0.05) continue;
+          const tMin = Math.min(t1, t2);
+          const tMax = Math.max(t1, t2);
+          if (tMin >= -0.02 && tMax <= 1.02 && tMax - tMin < 0.98 && tMax - tMin > 0.02) {
+            collinearSegments.push({ sub: other, tStart: t1, tEnd: t2 });
+          }
+        }
+        if (collinearSegments.length >= 2) {
+          const sorted = [...collinearSegments].sort(
+            (s1, s2) => Math.min(s1.tStart, s1.tEnd) - Math.min(s2.tStart, s2.tEnd)
+          );
+          let coveredUntil = 0;
+          let isFullyCovered = true;
+          for (const seg of sorted) {
+            const sMin = Math.min(seg.tStart, seg.tEnd);
+            const sMax = Math.max(seg.tStart, seg.tEnd);
+            if (sMin > coveredUntil + 0.03) {
+              isFullyCovered = false;
+              break;
+            }
+            coveredUntil = Math.max(coveredUntil, sMax);
+          }
+          if (isFullyCovered && coveredUntil >= 0.97) {
+            redundantParentIds.add(m.id);
+            redundantParentSubMap.set(m.id, sorted);
+          }
+        }
+      }
+      const dedupedMembers = redundantParentIds.size > 0 ? cleanMembers.filter((m) => !redundantParentIds.has(m.id)) : cleanMembers;
       const memberLookup = /* @__PURE__ */ new Map();
       const normKey = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
       for (const m of cleanMembers) {
@@ -2783,6 +2833,31 @@ CRITICAL RULES:
         return memberLookup.get(trimmed.toLowerCase()) || memberLookup.get(normKey(trimmed));
       };
       const promotedNodalLoads = [];
+      const remapMemberLoadRatio = (memberId, posRatio) => {
+        const subs = redundantParentSubMap.get(memberId);
+        if (!subs || subs.length === 0) {
+          return { targetMemberId: memberId, mappedRatio: posRatio };
+        }
+        const match = subs.find(
+          (seg) => posRatio >= Math.min(seg.tStart, seg.tEnd) - 0.02 && posRatio <= Math.max(seg.tStart, seg.tEnd) + 0.02
+        ) || subs[0];
+        const span = match.tEnd - match.tStart;
+        const localRatio = Math.abs(span) > 1e-4 ? (posRatio - match.tStart) / span : 0.5;
+        return {
+          targetMemberId: match.sub.id,
+          mappedRatio: Math.max(0, Math.min(1, Number(localRatio.toFixed(6))))
+        };
+      };
+      const lookupSet = new Map(dedupedMembers.map((m) => [m.id, m]));
+      const remapResolvedMember = (resolved, rawRatio) => {
+        if (!resolved) return null;
+        if (!redundantParentIds.has(resolved.id)) {
+          return { member: resolved, ratio: rawRatio };
+        }
+        const { targetMemberId, mappedRatio } = remapMemberLoadRatio(resolved.id, rawRatio);
+        const subMember = lookupSet.get(targetMemberId);
+        return subMember ? { member: subMember, ratio: mappedRatio } : null;
+      };
       const cleanPointLoads = (Array.isArray(rawParsed.pointLoads) ? rawParsed.pointLoads : []).map((l, idx) => {
         const resolved = resolveMember(String(l.memberId || ""));
         const rawMag = Number(l.magnitude) || 0;
@@ -2806,8 +2881,11 @@ CRITICAL RULES:
         if (flippedMemberIds.has(resolved.id)) {
           posRatio = Number((1 - posRatio).toFixed(6));
         }
+        const remapped = remapResolvedMember(resolved, posRatio);
+        const finalMember = remapped ? remapped.member : resolved;
+        posRatio = remapped ? remapped.ratio : posRatio;
         if (posRatio <= 0.015 || posRatio >= 0.985) {
-          const targetNodeId = posRatio <= 0.015 ? resolved.startNodeId : resolved.endNodeId;
+          const targetNodeId = posRatio <= 0.015 ? finalMember.startNodeId : finalMember.endNodeId;
           const { fx, fy } = resolvePointLoadVector(mag, angleDeg);
           promotedNodalLoads.push({
             id: String(l.id || `nl_pt_${idx + 1}`),
@@ -2821,7 +2899,7 @@ CRITICAL RULES:
         }
         return {
           ...l,
-          memberId: resolved.id,
+          memberId: finalMember.id,
           positionRatio: posRatio,
           magnitude: mag,
           angleDeg,
@@ -2883,14 +2961,59 @@ CRITICAL RULES:
         if (flippedMemberIds.has(resolved.id)) {
           posRatio = Number((1 - posRatio).toFixed(6));
         }
-        return { ...l, memberId: resolved.id, positionRatio: posRatio, magnitude: mag };
+        const remapped = remapResolvedMember(resolved, posRatio);
+        const finalMember = remapped ? remapped.member : resolved;
+        posRatio = remapped ? remapped.ratio : posRatio;
+        return { ...l, memberId: finalMember.id, positionRatio: posRatio, magnitude: mag };
       }).filter((l) => l !== null);
+      const remappedDistLoads = [];
+      for (const dl of cleanDistLoads) {
+        const mId = String(dl.memberId || "");
+        const subs = redundantParentSubMap.get(mId);
+        if (!subs || subs.length === 0) {
+          remappedDistLoads.push(dl);
+          continue;
+        }
+        const dlStart = Number(dl.startRatio ?? 0);
+        const dlEnd = Number(dl.endRatio ?? 1);
+        const dlStartMag = Number(dl.startMag ?? 0);
+        const dlEndMag = Number(dl.endMag ?? dlStartMag);
+        for (let idx = 0; idx < subs.length; idx += 1) {
+          const seg = subs[idx];
+          const sMin = Math.min(seg.tStart, seg.tEnd);
+          const sMax = Math.max(seg.tStart, seg.tEnd);
+          const oStart = Math.max(dlStart, sMin);
+          const oEnd = Math.min(dlEnd, sMax);
+          if (oEnd - oStart <= 0.01) continue;
+          const totalSpan = Math.max(1e-4, dlEnd - dlStart);
+          const qAtStart = dlStartMag + (dlEndMag - dlStartMag) * (oStart - dlStart) / totalSpan;
+          const qAtEnd = dlStartMag + (dlEndMag - dlStartMag) * (oEnd - dlStart) / totalSpan;
+          const subSpan = seg.tEnd - seg.tStart;
+          let r1 = Math.abs(subSpan) > 1e-4 ? (oStart - seg.tStart) / subSpan : 0;
+          let r2 = Math.abs(subSpan) > 1e-4 ? (oEnd - seg.tStart) / subSpan : 1;
+          let q1 = qAtStart;
+          let q2 = qAtEnd;
+          if (r1 > r2) {
+            [r1, r2] = [r2, r1];
+            [q1, q2] = [q2, q1];
+          }
+          remappedDistLoads.push({
+            ...dl,
+            id: `${String(dl.id || "dl")}_s${idx + 1}`,
+            memberId: seg.sub.id,
+            startRatio: Math.max(0, Math.min(1, Number(r1.toFixed(6)))),
+            endRatio: Math.max(0, Math.min(1, Number(r2.toFixed(6)))),
+            startMag: Number(q1.toFixed(4)),
+            endMag: Number(q2.toFixed(4))
+          });
+        }
+      }
       const flexuralMemberIds = /* @__PURE__ */ new Set([
         ...cleanPointLoads.map((l) => l.memberId),
-        ...cleanDistLoads.map((l) => l.memberId),
+        ...remappedDistLoads.map((l) => String(l.memberId)),
         ...cleanMomentLoads.map((l) => l.memberId)
       ]);
-      for (const m of cleanMembers) {
+      for (const m of dedupedMembers) {
         if (m.memberType === "truss" && flexuralMemberIds.has(m.id)) {
           const n1 = validNodeMap.get(m.startNodeId);
           const n2 = validNodeMap.get(m.endNodeId);
@@ -2918,9 +3041,9 @@ CRITICAL RULES:
       return {
         rawParsed,
         cleanNodes,
-        cleanMembers,
+        cleanMembers: dedupedMembers,
         cleanPointLoads,
-        cleanDistLoads,
+        cleanDistLoads: remappedDistLoads,
         cleanMomentLoads,
         cleanNodalLoads
       };
@@ -3264,6 +3387,12 @@ CRITICAL RULES:
           `CONSISTENCY ERROR: Problem describes an upward load ("ke atas"), but no load has upward fy>0 or direction="up" / angleDeg=-90!`
         );
       }
+      if (/(miring|sudut|\b\d{1,2}\s*°)/i.test(descText) && clean.cleanNodalLoads.every((l) => Math.abs(l.fx) <= 1e-4) && clean.cleanPointLoads.every((l) => l.direction !== "angled" && (Math.abs(Math.abs(Number(l.angleDeg)) - 90) < 1 || Number(l.angleDeg) === 0 || Number(l.angleDeg) === 180))) {
+        consistencyPenalty += 130;
+        issues.push(
+          `CONSISTENCY ERROR: Problem mentions an angled/inclined force ("miring"/"sudut"/degrees), yet ALL forces are purely vertical/horizontal! Extract exact angled vector (direction="angled" + angleDeg or both fx and fy components).`
+        );
+      }
       if (clean.cleanPointLoads.length > 0) {
         const missingJointLoads = clean.cleanNodes.filter((n) => {
           if (n.support !== "none") return false;
@@ -3419,7 +3548,7 @@ ${problemText && problemText.trim() ? problemText : "(None provided \u2014 extra
           model: modelName,
           contents: { parts },
           config: {
-            thinkingConfig: { thinkingLevel: "MEDIUM" },
+            thinkingConfig: { thinkingLevel: hasImage ? "MEDIUM" : "LOW" },
             responseMimeType: "application/json",
             responseSchema: recognitionSchema
           }
@@ -3503,9 +3632,7 @@ Previous pointLoads (${finalClean.cleanPointLoads.length}): ${JSON.stringify(fin
 Previous distributedLoads (${finalClean.cleanDistLoads.length}): ${JSON.stringify(finalClean.cleanDistLoads)}
 Previous momentLoads (${finalClean.cleanMomentLoads.length}): ${JSON.stringify(finalClean.cleanMomentLoads)}
 
-Return the 100% geometrically and load-accurate JSON model matching Image 1.
-
-${instruction}`;
+Return the corrected 100% geometrically and load-accurate JSON model matching Image 1 with zero missing bars or inverted load arrows.`;
         try {
           const repairParts = wireframePart ? [parts[0], wireframePart, { text: repairPrompt }] : [parts[0], { text: repairPrompt }];
           const repairThinkingLevel = pass === 2 && bestAudit.issues.length === 0 ? "LOW" : "MEDIUM";

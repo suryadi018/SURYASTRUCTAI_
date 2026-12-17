@@ -32,6 +32,7 @@ import { solveStructure } from './engine/solver';
 import type { StructuralModel, StudentIdentity } from './engine/types';
 import {
   auth,
+  completeGoogleRedirectSignIn,
   deleteUserProject,
   formatGoogleAuthError,
   isUserAdmin,
@@ -233,12 +234,17 @@ export default function App() {
 
   // Firebase Auth, Cloud Profile & Cross-Device History Bootstrap
   useEffect(() => {
-    testConnection();
+    void testConnection();
+    completeGoogleRedirectSignIn().catch((err) => {
+      showToast(formatGoogleAuthError(err));
+    });
     const unsub = onAuthStateChanged(auth, async (u) => {
       setUser(u);
       setAuthReady(true);
       if (u) {
         setSubscriptionLoading(true);
+        // Ensure auth ID token is ready before initial Firestore operations on mobile/slow networks
+        await u.getIdToken().catch(() => {});
         try {
           const remoteId = await syncUserProfileOnLogin(u);
           if (remoteId) {
@@ -257,6 +263,10 @@ export default function App() {
               return merged;
             });
           }
+        } catch (err) {
+          console.error('Sync profile warning:', err);
+        }
+        try {
           const [remoteProjs, remoteReports] = await Promise.all([
             listUserProjects(u.uid),
             listUserReports(u.uid),
@@ -270,7 +280,7 @@ export default function App() {
             // ignore
           }
         } catch (err) {
-          console.error('Sync profile/projects warning:', err);
+          console.error('Sync projects/reports warning:', err);
         }
       } else {
         setSubscription(null);
@@ -287,9 +297,13 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !user) return;
     setSubscriptionLoading(true);
+    const safetyTimeoutId = window.setTimeout(() => {
+      setSubscriptionLoading(false);
+    }, 9000);
     const unsubSub = subscribeUserSubscription(
       user.uid,
       (sub) => {
+        window.clearTimeout(safetyTimeoutId);
         setSubscription(sub);
         setSubscriptionLoading(false);
         if (sub?.plan === 'lifetime') {
@@ -297,11 +311,15 @@ export default function App() {
         }
       },
       (err) => {
+        window.clearTimeout(safetyTimeoutId);
         console.error('Subscription listener error:', err);
         setSubscriptionLoading(false);
       }
     );
-    return unsubSub;
+    return () => {
+      window.clearTimeout(safetyTimeoutId);
+      unsubSub();
+    };
   }, [authReady, user]);
 
   // Deterministic live computational solver
@@ -512,15 +530,25 @@ export default function App() {
           onToast={showToast}
         />
       )}
-      <div className="min-h-screen flex bg-slate-50 dark:bg-[#070B14] text-slate-900 dark:text-slate-100">
+      <div className="min-h-screen flex bg-slate-50 dark:bg-[#070B14] text-slate-900 dark:text-slate-100 relative overflow-x-clip">
+        {/* Ambient Moving CAD Blueprint Backdrop */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 overflow-hidden z-0 no-print"
+        >
+          <div className="cad-ambient-grid absolute -inset-12 opacity-60 dark:opacity-100" />
+          <div className="animate-aurora absolute -top-40 right-[-10%] w-[520px] h-[520px] rounded-full bg-cyan-500/8 dark:bg-cyan-500/10 blur-3xl" />
+          <div className="animate-aurora absolute bottom-[-140px] left-[15%] w-[460px] h-[460px] rounded-full bg-blue-600/8 dark:bg-blue-600/10 blur-3xl" />
+        </div>
+
         {/* Desktop Sidebar */}
-        <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#090E1A]">
+        <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 z-20 border-r border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#090E1A]/95 backdrop-blur-md">
           <div className="flex items-center gap-3 px-4 py-3.5 border-b border-slate-200 dark:border-slate-800">
             <img
               src="/assets/aistudio/Logo_Futuristik_Surya_Struct_AI_d366e618.png"
               alt="Logo SURYASTRUCT AI"
               referrerPolicy="no-referrer"
-              className="h-11 w-auto max-w-[115px] rounded-lg object-contain bg-black px-1.5 py-0.5 border border-cyan-500/35 shrink-0"
+              className="h-11 w-auto max-w-[115px] rounded-lg object-contain bg-black px-1.5 py-0.5 border border-cyan-500/35 shrink-0 transition-transform duration-300 hover:scale-105"
             />
             <span className="font-display font-bold text-sm tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
               SURYASTRUCT AI
@@ -536,10 +564,10 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveNav(item.id)}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 whitespace-nowrap ${
                     active
-                      ? 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 font-semibold'
-                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
+                      ? 'bg-gradient-to-r from-cyan-500/20 to-blue-500/10 text-cyan-600 dark:text-cyan-400 font-semibold border-l-2 border-cyan-400 translate-x-0.5'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100 hover:translate-x-0.5'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
@@ -699,9 +727,9 @@ export default function App() {
         )}
 
         {/* Main Content Column */}
-        <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+        <div className="relative z-10 flex-1 lg:pl-64 flex flex-col min-w-0">
           {/* Top Bar with Prominent Social Media & Report Shortcut */}
-          <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#070B14]/95 backdrop-blur-sm">
+          <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-[#070B14]/90 backdrop-blur-md">
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3">
               <div className="flex items-center gap-3 min-w-0">
                 <button
@@ -803,7 +831,7 @@ export default function App() {
               return (
               <div className="space-y-6">
                 {/* Hero Banner Split */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] overflow-hidden shadow-sm">
+                <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch rounded-xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0C1322]/95 overflow-hidden shadow-lg shadow-cyan-950/10">
                   <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-6">
                     <div className="space-y-3">
                       <p className="text-xs font-semibold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
@@ -824,14 +852,14 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setActiveNav('photo_solver')}
-                        className="btn-sheen inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-sm font-bold transition-all duration-200 hover:-translate-y-0.5 whitespace-nowrap shrink-0"
+                        className="btn-sheen inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-sm font-bold transition-all duration-200 hover:-translate-y-0.5 shadow-md shadow-cyan-500/20 whitespace-nowrap shrink-0"
                       >
                         <Upload className="w-4 h-4" /> Upload Your Problem
                       </button>
                       <button
                         type="button"
                         onClick={() => setActiveNav('photo_solver')}
-                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-all duration-200 hover:-translate-y-0.5 whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-cyan-500/50 transition-all duration-200 hover:-translate-y-0.5 whitespace-nowrap shrink-0"
                       >
                         <Camera className="w-4 h-4" /> Take a Photo
                       </button>
@@ -841,7 +869,7 @@ export default function App() {
                           setActiveNav('analysis_lab');
                           setAnalysisTab('diagrams');
                         }}
-                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-all duration-200 hover:-translate-y-0.5 whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-cyan-500/50 transition-all duration-200 hover:-translate-y-0.5 whitespace-nowrap shrink-0"
                       >
                         <Play className="w-4 h-4 text-cyan-500" /> Start New Analysis
                       </button>
@@ -856,18 +884,18 @@ export default function App() {
                       className="w-full h-full object-cover object-center scale-[1.09] lg:absolute lg:inset-0 animate-blueprint-drift opacity-85"
                     />
                     <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0C1322]/85 via-transparent to-[#0C1322]/35 hidden dark:block" />
-                    <div className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-cyan-400/15 to-transparent animate-scan-sweep" />
+                    <div className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-cyan-400/20 to-transparent animate-scan-sweep" />
                     <svg
                       viewBox="0 0 420 240"
                       aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 w-full h-full"
+                      className="pointer-events-none absolute inset-0 w-full h-full animate-float-slow"
                     >
                       <polyline
                         points="35,175 110,95 195,175 280,95 365,175"
                         fill="none"
                         stroke="#22d3ee"
-                        strokeWidth="1.8"
-                        strokeOpacity="0.65"
+                        strokeWidth="2"
+                        strokeOpacity="0.72"
                         className="animate-force-flow"
                       />
                       <line
@@ -876,16 +904,18 @@ export default function App() {
                         x2="365"
                         y2="175"
                         stroke="#38bdf8"
-                        strokeWidth="1.5"
-                        strokeOpacity="0.55"
+                        strokeWidth="1.6"
+                        strokeOpacity="0.6"
                         className="animate-force-flow"
                       />
+                      <circle cx="110" cy="95" r="3.5" fill="#22d3ee" />
+                      <circle cx="280" cy="95" r="3.5" fill="#38bdf8" />
                       <path
                         d="M 40 198 Q 205 228 370 198"
                         fill="none"
                         stroke="#34d399"
                         strokeWidth="2"
-                        strokeOpacity="0.7"
+                        strokeOpacity="0.75"
                         className="animate-beam-harmonic"
                       />
                     </svg>
@@ -893,7 +923,7 @@ export default function App() {
                 </div>
 
                 {/* Daily Structural Case Spotlight */}
-                <div className="p-4 sm:p-5 rounded-xl border border-cyan-500/30 bg-gradient-to-r from-cyan-500/10 via-white to-blue-500/10 dark:from-cyan-500/10 dark:via-[#0C1322] dark:to-blue-500/10 flex flex-wrap items-center justify-between gap-4 transition-all duration-200 hover:border-cyan-500/50">
+                <div className="interactive-card p-4 sm:p-5 rounded-xl border border-cyan-500/30 bg-gradient-to-r from-cyan-500/10 via-white to-blue-500/10 dark:from-cyan-500/10 dark:via-[#0C1322] dark:to-blue-500/10 flex flex-wrap items-center justify-between gap-4">
                   <div className="space-y-1 min-w-0">
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
                       Studi Kasus Harian · {dailyDateLabel}
@@ -922,7 +952,7 @@ export default function App() {
 
                 {/* Active Model Solver Telemetry Row */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] transition-all duration-200 hover:-translate-y-0.5 hover:border-cyan-500/45">
+                  <div className="interactive-card animate-panel-enter stagger-1 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0C1322]/95">
                     <p className="text-xs text-slate-500 dark:text-slate-400">Klasifikasi Struktur</p>
                     <p className="text-lg font-semibold text-slate-900 dark:text-slate-100 mt-1">
                       {result.determinacy.classification}
@@ -931,7 +961,7 @@ export default function App() {
                       {result.equilibriumCheck.balanced ? 'ΣF=0 & ΣM=0 Valid' : 'Perlu Periksa'}
                     </p>
                   </div>
-                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] transition-all duration-200 hover:-translate-y-0.5 hover:border-cyan-500/45">
+                  <div className="interactive-card animate-panel-enter stagger-2 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0C1322]/95">
                     <p className="text-xs text-slate-500 dark:text-slate-400">Momen Ekstrem |M|</p>
                     <p className="text-2xl font-mono font-bold text-rose-600 dark:text-rose-400 mt-1">
                       {Math.max(Math.abs(result.extrema.maxM), Math.abs(result.extrema.minM)).toFixed(2)}{' '}
@@ -941,7 +971,7 @@ export default function App() {
                       Q_max: {Math.max(Math.abs(result.extrema.maxQ), Math.abs(result.extrema.minQ)).toFixed(2)} kN
                     </p>
                   </div>
-                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] transition-all duration-200 hover:-translate-y-0.5 hover:border-cyan-500/45">
+                  <div className="interactive-card animate-panel-enter stagger-3 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0C1322]/95">
                     <p className="text-xs text-slate-500 dark:text-slate-400">Lendutan Maksimum</p>
                     <p className="text-2xl font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-1">
                       {result.extrema.maxDeflectionMM.toFixed(3)}{' '}
@@ -951,7 +981,7 @@ export default function App() {
                       {result.femElements.length} Elemen FEM
                     </p>
                   </div>
-                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] transition-all duration-200 hover:-translate-y-0.5 hover:border-cyan-500/45">
+                  <div className="interactive-card animate-panel-enter stagger-4 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0C1322]/95">
                     <p className="text-xs text-slate-500 dark:text-slate-400">Tegangan Maksimum</p>
                     <p className="text-2xl font-mono font-bold text-amber-600 dark:text-amber-400 mt-1">
                       {result.extrema.maxStressMPa.toFixed(2)}{' '}
@@ -965,7 +995,7 @@ export default function App() {
 
                 {/* Quick Tools + Sample Cases */}
                 <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-                  <div className="xl:col-span-7 p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] space-y-4">
+                  <div className="xl:col-span-7 p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0C1322]/95 space-y-4">
                     <div className="flex items-center justify-between">
                       <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                         Quick Tools &amp; Studi Kasus Teknik Sipil
@@ -983,7 +1013,7 @@ export default function App() {
                             setActiveNav('analysis_lab');
                             setAnalysisTab('diagrams');
                           }}
-                          className={`p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-cyan-500 text-left transition-all duration-200 hover:-translate-y-0.5 bg-slate-50/70 dark:bg-[#080D18] ${
+                          className={`interactive-card p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 text-left bg-slate-50/70 dark:bg-[#080D18] ${
                             SAMPLE_MODELS.length % 2 === 1 && idx === SAMPLE_MODELS.length - 1
                               ? 'sm:col-span-2'
                               : ''
