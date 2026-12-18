@@ -711,3 +711,76 @@ test('AI chat rotates cleanly to backup GEMINI_API_KEYS when a key hits 429 rate
   assert.ok(String(body.reply).includes('kunci cadangan'));
 });
 
+test('AI photo correction assistant updates misread pin support to fixed (jepit) cleanly', async () => {
+  const { handleAiPhotoCorrect, setGeminiTransport } = await import('../../server/aiHandlers');
+  process.env.GEMINI_API_KEY = process.env.GEMINI_API_KEY || 'test-key';
+
+  setGeminiTransport(async () => ({
+    text: JSON.stringify({
+      isReadable: true,
+      title: 'Balok Kantilever Jepit-Bebas AB',
+      structureType: 'cantilever',
+      materialName: 'Baja',
+      extractedProblemText: 'Balok kantilever AB sepanjang 4 m, tumpuan jepit di A, beban terpusat 20 kN di ujung B.',
+      assumptions: ['E = 200 GPa'],
+      nodes: [
+        { id: 'nA', label: 'A', x: 0, y: 0, support: 'fixed' },
+        { id: 'nB', label: 'B', x: 4, y: 0, support: 'none' },
+      ],
+      members: [
+        { id: 'mAB', label: 'AB', startNodeId: 'nA', endNodeId: 'nB', memberType: 'beam' },
+      ],
+      pointLoads: [],
+      distributedLoads: [],
+      momentLoads: [],
+      nodalLoads: [{ id: 'nl1', nodeId: 'nB', fx: 0, fy: -20, mz: 0, label: 'P = 20 kN' }],
+      correctionSummary: 'Tumpuan di simpul A telah diubah dari sendi (pin) menjadi jepit (fixed).',
+    }),
+  }));
+
+  let statusCode = 0;
+  let body: Record<string, unknown> = {};
+  try {
+    await handleAiPhotoCorrect(
+      {
+        method: 'POST',
+        body: {
+          feedback: 'Tumpuan di titik A seharusnya jepit, bukan sendi',
+          currentModel: {
+            title: 'Balok AB',
+            structureType: 'beam',
+            nodes: [
+              { id: 'nA', label: 'A', x: 0, y: 0, support: 'pin' },
+              { id: 'nB', label: 'B', x: 4, y: 0, support: 'none' },
+            ],
+            members: [
+              { id: 'mAB', label: 'AB', startNodeId: 'nA', endNodeId: 'nB', E: 200, A: 50, I: 10000, h: 300, memberType: 'beam' },
+            ],
+            loads: [
+              { id: 'nl1', type: 'nodal', nodeId: 'nB', fx: 0, fy: -20, mz: 0 },
+            ],
+          },
+        },
+      },
+      {
+        status(code: number) {
+          statusCode = code;
+          return this;
+        },
+        json(payload: unknown) {
+          body = payload as Record<string, unknown>;
+        },
+      }
+    );
+  } finally {
+    setGeminiTransport(null);
+  }
+
+  assert.equal(statusCode, 200);
+  const outNodes = body.nodes as Array<{ id: string; support: string }>;
+  assert.equal(outNodes.find((n) => n.id === 'nA')?.support, 'fixed');
+  assert.equal(body.isTopologyIncomplete, false);
+  assert.ok(String(body.correctionSummary).includes('jepit'));
+});
+
+

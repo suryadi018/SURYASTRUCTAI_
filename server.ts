@@ -7,6 +7,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   getConfiguredGeminiKeys,
   handleAiChat,
+  handleAiPhotoCorrect,
   handleAiRecognize,
   handleAiTutorAnalogy,
   handleHealth,
@@ -75,6 +76,10 @@ app.post('/api/ai/chat', async (req, res) => {
 
 app.post('/api/ai/tutor-analogy', async (req, res) => {
   await handleAiTutorAnalogy(req, res);
+});
+
+app.post('/api/ai/correct', async (req, res) => {
+  await handleAiPhotoCorrect(req, res);
 });
 
 async function startServer() {

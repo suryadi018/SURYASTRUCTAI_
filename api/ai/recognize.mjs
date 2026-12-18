@@ -2467,6 +2467,907 @@ function setCachedRecognize(cacheKey, payload) {
   }
   recognizeCache.set(cacheKey, { timestamp: Date.now(), payload });
 }
+var recognitionSchema = {
+  type: SchemaType.OBJECT,
+  properties: {
+    isReadable: { type: SchemaType.BOOLEAN },
+    clarificationNeeded: { type: SchemaType.STRING },
+    title: { type: SchemaType.STRING },
+    structureType: { type: SchemaType.STRING },
+    materialName: { type: SchemaType.STRING },
+    extractedProblemText: { type: SchemaType.STRING },
+    assumptions: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+    nodes: {
+      type: SchemaType.ARRAY,
+      items: {
+        type: SchemaType.OBJECT,
+        properties: {
+          id: { type: SchemaType.STRING },
+          label: { type: SchemaType.STRING },
+          x: { type: SchemaType.NUMBER },
+          y: { type: SchemaType.NUMBER },
+          support: { type: SchemaType.STRING }
+        },
+        required: ["id", "label", "x", "y", "support"]
+      }
+    },
+    members: {
+      type: SchemaType.ARRAY,
+      items: {
+        type: SchemaType.OBJECT,
+        properties: {
+          id: { type: SchemaType.STRING },
+          label: { type: SchemaType.STRING },
+          startNodeId: { type: SchemaType.STRING },
+          endNodeId: { type: SchemaType.STRING },
+          E: { type: SchemaType.NUMBER },
+          A: { type: SchemaType.NUMBER },
+          I: { type: SchemaType.NUMBER },
+          h: { type: SchemaType.NUMBER },
+          memberType: { type: SchemaType.STRING }
+        },
+        required: ["id", "label", "startNodeId", "endNodeId", "memberType"]
+      }
+    },
+    pointLoads: {
+      type: SchemaType.ARRAY,
+      items: {
+        type: SchemaType.OBJECT,
+        properties: {
+          id: { type: SchemaType.STRING },
+          memberId: { type: SchemaType.STRING },
+          positionRatio: { type: SchemaType.NUMBER },
+          magnitude: { type: SchemaType.NUMBER },
+          angleDeg: { type: SchemaType.NUMBER },
+          direction: { type: SchemaType.STRING },
+          label: { type: SchemaType.STRING }
+        },
+        required: ["id", "memberId", "positionRatio", "magnitude", "angleDeg", "direction"]
+      }
+    },
+    distributedLoads: {
+      type: SchemaType.ARRAY,
+      items: {
+        type: SchemaType.OBJECT,
+        properties: {
+          id: { type: SchemaType.STRING },
+          memberId: { type: SchemaType.STRING },
+          startRatio: { type: SchemaType.NUMBER },
+          endRatio: { type: SchemaType.NUMBER },
+          startMag: { type: SchemaType.NUMBER },
+          endMag: { type: SchemaType.NUMBER },
+          direction: { type: SchemaType.STRING },
+          label: { type: SchemaType.STRING }
+        },
+        required: ["id", "memberId", "startRatio", "endRatio", "startMag", "endMag", "direction"]
+      }
+    },
+    momentLoads: {
+      type: SchemaType.ARRAY,
+      items: {
+        type: SchemaType.OBJECT,
+        properties: {
+          id: { type: SchemaType.STRING },
+          memberId: { type: SchemaType.STRING },
+          positionRatio: { type: SchemaType.NUMBER },
+          magnitude: { type: SchemaType.NUMBER },
+          label: { type: SchemaType.STRING }
+        },
+        required: ["id", "memberId", "positionRatio", "magnitude"]
+      }
+    },
+    nodalLoads: {
+      type: SchemaType.ARRAY,
+      items: {
+        type: SchemaType.OBJECT,
+        properties: {
+          id: { type: SchemaType.STRING },
+          nodeId: { type: SchemaType.STRING },
+          fx: { type: SchemaType.NUMBER },
+          fy: { type: SchemaType.NUMBER },
+          mz: { type: SchemaType.NUMBER },
+          label: { type: SchemaType.STRING }
+        },
+        required: ["id", "nodeId", "fx", "fy", "mz"]
+      }
+    }
+  },
+  required: [
+    "isReadable",
+    "title",
+    "structureType",
+    "extractedProblemText",
+    "nodes",
+    "members",
+    "pointLoads",
+    "distributedLoads",
+    "momentLoads",
+    "nodalLoads"
+  ]
+};
+var sanitizeRecognized = (rawParsed) => {
+  const seenNodeIds = /* @__PURE__ */ new Set();
+  const rawNodes = Array.isArray(rawParsed.nodes) ? rawParsed.nodes : [];
+  const cleanNodes = [];
+  const nodeAliasMap = /* @__PURE__ */ new Map();
+  for (let idx = 0; idx < rawNodes.length; idx++) {
+    const n = rawNodes[idx];
+    const rawId = String(n.id || `n${idx + 1}`).trim() || `n${idx + 1}`;
+    const nx = Number.isFinite(Number(n.x)) ? Number(n.x) : 0;
+    const ny = Number.isFinite(Number(n.y)) ? Number(n.y) : 0;
+    const nSupp = ["none", "pin", "roller", "roller_x", "fixed"].includes(String(n.support)) ? String(n.support) : "none";
+    const coordDup = cleanNodes.find((existing) => Math.hypot(existing.x - nx, existing.y - ny) < 0.05);
+    if (coordDup) {
+      if (coordDup.support === "none" && nSupp !== "none") {
+        coordDup.support = nSupp;
+      }
+      if (!nodeAliasMap.has(rawId)) nodeAliasMap.set(rawId, coordDup.id);
+      continue;
+    }
+    let id = rawId;
+    if (seenNodeIds.has(id)) {
+      let suffix = 2;
+      while (seenNodeIds.has(`${id}_${suffix}`)) suffix += 1;
+      id = `${id}_${suffix}`;
+    }
+    seenNodeIds.add(id);
+    cleanNodes.push({
+      ...n,
+      id,
+      label: String(n.label || id),
+      x: nx,
+      y: ny,
+      support: nSupp
+    });
+  }
+  const validNodeMap = new Map(cleanNodes.map((n) => [n.id, n]));
+  const labelCounts = /* @__PURE__ */ new Map();
+  for (const n of cleanNodes) {
+    const l = n.label.trim().toLowerCase();
+    labelCounts.set(l, (labelCounts.get(l) ?? 0) + 1);
+  }
+  const labelLookup = /* @__PURE__ */ new Map();
+  for (const n of cleanNodes) {
+    const lowerLabel = n.label.trim().toLowerCase();
+    if ((labelCounts.get(lowerLabel) ?? 0) === 1 && !labelLookup.has(lowerLabel)) {
+      labelLookup.set(lowerLabel, n.id);
+    }
+    const stripped = n.id.replace(/^n/i, "").toLowerCase();
+    if (stripped && !labelLookup.has(stripped)) labelLookup.set(stripped, n.id);
+  }
+  const resolveNodeId = (ref) => {
+    const trimmed = ref.trim();
+    if (validNodeMap.has(trimmed)) return trimmed;
+    if (nodeAliasMap.has(trimmed)) return nodeAliasMap.get(trimmed);
+    const lower = trimmed.toLowerCase();
+    if (labelLookup.has(lower)) return labelLookup.get(lower);
+    const withPrefix = `n${trimmed}`;
+    if (validNodeMap.has(withPrefix)) return withPrefix;
+    if (nodeAliasMap.has(withPrefix)) return nodeAliasMap.get(withPrefix);
+    return "";
+  };
+  const seenMemberIds = /* @__PURE__ */ new Set();
+  const seenEdgePairs = /* @__PURE__ */ new Set();
+  const flippedMemberIds = /* @__PURE__ */ new Set();
+  const rawMembers = Array.isArray(rawParsed.members) ? rawParsed.members : [];
+  const cleanMembers = rawMembers.map((m, idx) => {
+    let id = String(m.id || `m${idx + 1}`).trim() || `m${idx + 1}`;
+    if (seenMemberIds.has(id)) {
+      let suffix = 2;
+      while (seenMemberIds.has(`${id}_${suffix}`)) suffix += 1;
+      id = `${id}_${suffix}`;
+    }
+    seenMemberIds.add(id);
+    const sId = resolveNodeId(String(m.startNodeId || ""));
+    const eId = resolveNodeId(String(m.endNodeId || ""));
+    const n1 = validNodeMap.get(sId);
+    const n2 = validNodeMap.get(eId);
+    if (!n1 || !n2 || sId === eId) return null;
+    if (Math.hypot(n2.x - n1.x, n2.y - n1.y) < 1e-5) return null;
+    const pairKey = [sId, eId].sort().join("::");
+    if (seenEdgePairs.has(pairKey)) return null;
+    seenEdgePairs.add(pairKey);
+    const dx = n2.x - n1.x;
+    const dy = n2.y - n1.y;
+    const needsCanonicalFlip = Math.abs(dx) > 0.05 && dx < 0 || Math.abs(dx) <= 0.05 && dy < 0;
+    const finalStartId = needsCanonicalFlip ? eId : sId;
+    const finalEndId = needsCanonicalFlip ? sId : eId;
+    const finalN1 = needsCanonicalFlip ? n2 : n1;
+    const finalN2 = needsCanonicalFlip ? n1 : n2;
+    if (needsCanonicalFlip) {
+      flippedMemberIds.add(id);
+    }
+    let cleanLabel = String(m.label || `${finalN1.label}-${finalN2.label}`);
+    if (needsCanonicalFlip && cleanLabel === `${n1.label}-${n2.label}`) {
+      cleanLabel = `${finalN1.label}-${finalN2.label}`;
+    }
+    const defaultMemberType = rawParsed.structureType === "truss" ? "truss" : "beam";
+    return {
+      ...m,
+      id,
+      label: cleanLabel,
+      startNodeId: finalStartId,
+      endNodeId: finalEndId,
+      E: Number(m.E) > 0 ? Number(m.E) : 200,
+      A: Number(m.A) > 0 ? Number(m.A) : 53.8,
+      I: Number(m.I) > 0 ? Number(m.I) : 8356,
+      h: Number(m.h) > 0 ? Number(m.h) : 300,
+      memberType: ["beam", "column", "truss"].includes(String(m.memberType)) ? String(m.memberType) : defaultMemberType
+    };
+  }).filter((m) => m !== null);
+  const redundantParentSubMap = /* @__PURE__ */ new Map();
+  const redundantParentIds = /* @__PURE__ */ new Set();
+  for (const m of cleanMembers) {
+    const a = validNodeMap.get(m.startNodeId);
+    const b = validNodeMap.get(m.endNodeId);
+    if (!a || !b) continue;
+    const ux = b.x - a.x;
+    const uy = b.y - a.y;
+    const lenSq = ux * ux + uy * uy;
+    const len = Math.sqrt(lenSq);
+    if (len < 1e-4) continue;
+    const collinearSegments = [];
+    for (const other of cleanMembers) {
+      if (other.id === m.id) continue;
+      const o1 = validNodeMap.get(other.startNodeId);
+      const o2 = validNodeMap.get(other.endNodeId);
+      if (!o1 || !o2) continue;
+      const t1 = ((o1.x - a.x) * ux + (o1.y - a.y) * uy) / lenSq;
+      const t2 = ((o2.x - a.x) * ux + (o2.y - a.y) * uy) / lenSq;
+      const perp1 = Math.abs((o1.x - a.x) * uy - (o1.y - a.y) * ux) / len;
+      const perp2 = Math.abs((o2.x - a.x) * uy - (o2.y - a.y) * ux) / len;
+      if (perp1 > 0.05 || perp2 > 0.05) continue;
+      const tMin = Math.min(t1, t2);
+      const tMax = Math.max(t1, t2);
+      if (tMin >= -0.02 && tMax <= 1.02 && tMax - tMin < 0.98 && tMax - tMin > 0.02) {
+        collinearSegments.push({ sub: other, tStart: t1, tEnd: t2 });
+      }
+    }
+    if (collinearSegments.length >= 2) {
+      const sorted = [...collinearSegments].sort(
+        (s1, s2) => Math.min(s1.tStart, s1.tEnd) - Math.min(s2.tStart, s2.tEnd)
+      );
+      let coveredUntil = 0;
+      let isFullyCovered = true;
+      for (const seg of sorted) {
+        const sMin = Math.min(seg.tStart, seg.tEnd);
+        const sMax = Math.max(seg.tStart, seg.tEnd);
+        if (sMin > coveredUntil + 0.03) {
+          isFullyCovered = false;
+          break;
+        }
+        coveredUntil = Math.max(coveredUntil, sMax);
+      }
+      if (isFullyCovered && coveredUntil >= 0.97) {
+        redundantParentIds.add(m.id);
+        redundantParentSubMap.set(m.id, sorted);
+      }
+    }
+  }
+  const dedupedMembers = redundantParentIds.size > 0 ? cleanMembers.filter((m) => !redundantParentIds.has(m.id)) : cleanMembers;
+  const memberLookup = /* @__PURE__ */ new Map();
+  const normKey = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+  for (const m of cleanMembers) {
+    memberLookup.set(m.id.toLowerCase(), m);
+    memberLookup.set(normKey(m.id), m);
+    memberLookup.set(normKey(m.label), m);
+    const n1 = validNodeMap.get(m.startNodeId);
+    const n2 = validNodeMap.get(m.endNodeId);
+    if (n1 && n2) {
+      const k12 = normKey(`${n1.label}${n2.label}`);
+      const k21 = normKey(`${n2.label}${n1.label}`);
+      if (!memberLookup.has(k12)) memberLookup.set(k12, m);
+      if (!memberLookup.has(k21)) memberLookup.set(k21, m);
+    }
+  }
+  const resolveMember = (ref) => {
+    const trimmed = ref.trim();
+    if (!trimmed) return void 0;
+    return memberLookup.get(trimmed.toLowerCase()) || memberLookup.get(normKey(trimmed));
+  };
+  const promotedNodalLoads = [];
+  const remapMemberLoadRatio = (memberId, posRatio) => {
+    const subs = redundantParentSubMap.get(memberId);
+    if (!subs || subs.length === 0) {
+      return { targetMemberId: memberId, mappedRatio: posRatio };
+    }
+    const match = subs.find(
+      (seg) => posRatio >= Math.min(seg.tStart, seg.tEnd) - 0.02 && posRatio <= Math.max(seg.tStart, seg.tEnd) + 0.02
+    ) || subs[0];
+    const span = match.tEnd - match.tStart;
+    const localRatio = Math.abs(span) > 1e-4 ? (posRatio - match.tStart) / span : 0.5;
+    return {
+      targetMemberId: match.sub.id,
+      mappedRatio: Math.max(0, Math.min(1, Number(localRatio.toFixed(6))))
+    };
+  };
+  const lookupSet = new Map(dedupedMembers.map((m) => [m.id, m]));
+  const remapResolvedMember = (resolved, rawRatio) => {
+    if (!resolved) return null;
+    if (!redundantParentIds.has(resolved.id)) {
+      return { member: resolved, ratio: rawRatio };
+    }
+    const { targetMemberId, mappedRatio } = remapMemberLoadRatio(resolved.id, rawRatio);
+    const subMember = lookupSet.get(targetMemberId);
+    return subMember ? { member: subMember, ratio: mappedRatio } : null;
+  };
+  const cleanPointLoads = (Array.isArray(rawParsed.pointLoads) ? rawParsed.pointLoads : []).map((l, idx) => {
+    const resolved = resolveMember(String(l.memberId || ""));
+    const rawMag = Number(l.magnitude) || 0;
+    if (!resolved || Math.abs(rawMag) <= 1e-4) return null;
+    const rawDir = String(l.direction || "").toLowerCase();
+    const dirEnum = ["down", "up", "left", "right", "angled"].includes(rawDir) ? rawDir : void 0;
+    const dirAngle = angleDegFromDirection(dirEnum);
+    let angleDeg = dirAngle !== null ? dirAngle : Number(l.angleDeg ?? 90);
+    let mag = rawMag;
+    let finalDir = dirEnum;
+    if (mag < 0) {
+      mag = Math.abs(mag);
+      angleDeg = (angleDeg + 180 + 540) % 360 - 180;
+      if (dirEnum === "down") finalDir = "up";
+      else if (dirEnum === "up") finalDir = "down";
+      else if (dirEnum === "left") finalDir = "right";
+      else if (dirEnum === "right") finalDir = "left";
+    }
+    const rawPosRatio = Number(l.positionRatio);
+    let posRatio = Math.max(0, Math.min(1, Number.isFinite(rawPosRatio) ? rawPosRatio : 0.5));
+    if (flippedMemberIds.has(resolved.id)) {
+      posRatio = Number((1 - posRatio).toFixed(6));
+    }
+    const remapped = remapResolvedMember(resolved, posRatio);
+    const finalMember = remapped ? remapped.member : resolved;
+    posRatio = remapped ? remapped.ratio : posRatio;
+    if (posRatio <= 0.015 || posRatio >= 0.985) {
+      const targetNodeId = posRatio <= 0.015 ? finalMember.startNodeId : finalMember.endNodeId;
+      const { fx, fy } = resolvePointLoadVector(mag, angleDeg);
+      promotedNodalLoads.push({
+        id: String(l.id || `nl_pt_${idx + 1}`),
+        nodeId: targetNodeId,
+        fx: Number(fx.toFixed(4)),
+        fy: Number(fy.toFixed(4)),
+        mz: 0,
+        label: l.label ? String(l.label) : void 0
+      });
+      return null;
+    }
+    return {
+      ...l,
+      memberId: finalMember.id,
+      positionRatio: posRatio,
+      magnitude: mag,
+      angleDeg,
+      direction: finalDir
+    };
+  }).filter((l) => l !== null);
+  const cleanDistLoads = (Array.isArray(rawParsed.distributedLoads) ? rawParsed.distributedLoads : []).map((l) => {
+    const resolved = resolveMember(String(l.memberId || ""));
+    let sMag = Number(l.startMag) || 0;
+    let eMag = Number(l.endMag ?? l.startMag) || 0;
+    if (!resolved || Math.abs(sMag) <= 1e-4 && Math.abs(eMag) <= 1e-4) return null;
+    const rawDir = String(l.direction || "down").toLowerCase();
+    let direction = [
+      "down",
+      "up",
+      "left",
+      "right",
+      "local_perp"
+    ].includes(rawDir) ? rawDir : "down";
+    if (sMag <= 0 && eMag <= 0 && (sMag < 0 || eMag < 0)) {
+      sMag = Math.abs(sMag);
+      eMag = Math.abs(eMag);
+      if (direction === "down") direction = "up";
+      else if (direction === "up") direction = "down";
+      else if (direction === "left") direction = "right";
+      else if (direction === "right") direction = "left";
+    }
+    const rawStartRatio = Number(l.startRatio);
+    const rawEndRatio = Number(l.endRatio);
+    let startRatio = Math.max(0, Math.min(1, Number.isFinite(rawStartRatio) ? rawStartRatio : 0));
+    let endRatio = Math.max(0, Math.min(1, Number.isFinite(rawEndRatio) ? rawEndRatio : 1));
+    if (startRatio > endRatio) {
+      [startRatio, endRatio] = [endRatio, startRatio];
+      [sMag, eMag] = [eMag, sMag];
+    }
+    if (flippedMemberIds.has(resolved.id)) {
+      const flippedStart = Number((1 - endRatio).toFixed(6));
+      const flippedEnd = Number((1 - startRatio).toFixed(6));
+      startRatio = flippedStart;
+      endRatio = flippedEnd;
+      [sMag, eMag] = [eMag, sMag];
+    }
+    return {
+      ...l,
+      memberId: resolved.id,
+      startRatio,
+      endRatio,
+      startMag: sMag,
+      endMag: eMag,
+      direction
+    };
+  }).filter((l) => l !== null);
+  const cleanMomentLoads = (Array.isArray(rawParsed.momentLoads) ? rawParsed.momentLoads : []).map((l) => {
+    const resolved = resolveMember(String(l.memberId || ""));
+    const mag = Number(l.magnitude) || 0;
+    if (!resolved || Math.abs(mag) <= 1e-4) return null;
+    const rawPosRatio = Number(l.positionRatio);
+    let posRatio = Math.max(0, Math.min(1, Number.isFinite(rawPosRatio) ? rawPosRatio : 0.5));
+    if (flippedMemberIds.has(resolved.id)) {
+      posRatio = Number((1 - posRatio).toFixed(6));
+    }
+    const remapped = remapResolvedMember(resolved, posRatio);
+    const finalMember = remapped ? remapped.member : resolved;
+    posRatio = remapped ? remapped.ratio : posRatio;
+    return { ...l, memberId: finalMember.id, positionRatio: posRatio, magnitude: mag };
+  }).filter((l) => l !== null);
+  const remappedDistLoads = [];
+  for (const dl of cleanDistLoads) {
+    const mId = String(dl.memberId || "");
+    const subs = redundantParentSubMap.get(mId);
+    if (!subs || subs.length === 0) {
+      remappedDistLoads.push(dl);
+      continue;
+    }
+    const dlStart = Number(dl.startRatio ?? 0);
+    const dlEnd = Number(dl.endRatio ?? 1);
+    const dlStartMag = Number(dl.startMag ?? 0);
+    const dlEndMag = Number(dl.endMag ?? dlStartMag);
+    for (let idx = 0; idx < subs.length; idx += 1) {
+      const seg = subs[idx];
+      const sMin = Math.min(seg.tStart, seg.tEnd);
+      const sMax = Math.max(seg.tStart, seg.tEnd);
+      const oStart = Math.max(dlStart, sMin);
+      const oEnd = Math.min(dlEnd, sMax);
+      if (oEnd - oStart <= 0.01) continue;
+      const totalSpan = Math.max(1e-4, dlEnd - dlStart);
+      const qAtStart = dlStartMag + (dlEndMag - dlStartMag) * (oStart - dlStart) / totalSpan;
+      const qAtEnd = dlStartMag + (dlEndMag - dlStartMag) * (oEnd - dlStart) / totalSpan;
+      const subSpan = seg.tEnd - seg.tStart;
+      let r1 = Math.abs(subSpan) > 1e-4 ? (oStart - seg.tStart) / subSpan : 0;
+      let r2 = Math.abs(subSpan) > 1e-4 ? (oEnd - seg.tStart) / subSpan : 1;
+      let q1 = qAtStart;
+      let q2 = qAtEnd;
+      if (r1 > r2) {
+        [r1, r2] = [r2, r1];
+        [q1, q2] = [q2, q1];
+      }
+      remappedDistLoads.push({
+        ...dl,
+        id: `${String(dl.id || "dl")}_s${idx + 1}`,
+        memberId: seg.sub.id,
+        startRatio: Math.max(0, Math.min(1, Number(r1.toFixed(6)))),
+        endRatio: Math.max(0, Math.min(1, Number(r2.toFixed(6)))),
+        startMag: Number(q1.toFixed(4)),
+        endMag: Number(q2.toFixed(4))
+      });
+    }
+  }
+  const flexuralMemberIds = /* @__PURE__ */ new Set([
+    ...cleanPointLoads.map((l) => l.memberId),
+    ...remappedDistLoads.map((l) => String(l.memberId)),
+    ...cleanMomentLoads.map((l) => l.memberId)
+  ]);
+  for (const m of dedupedMembers) {
+    if (m.memberType === "truss" && flexuralMemberIds.has(m.id)) {
+      const n1 = validNodeMap.get(m.startNodeId);
+      const n2 = validNodeMap.get(m.endNodeId);
+      const isVertical = n1 && n2 && Math.abs(n2.x - n1.x) < 0.25;
+      m.memberType = isVertical ? "column" : "beam";
+    }
+  }
+  const rawCleanNodalLoads = (Array.isArray(rawParsed.nodalLoads) ? rawParsed.nodalLoads : []).map((l) => {
+    const resolved = resolveNodeId(String(l.nodeId || ""));
+    const fx = Number(l.fx) || 0;
+    const fy = Number(l.fy) || 0;
+    const mz = Number(l.mz) || 0;
+    if (!resolved || Math.hypot(fx, fy, mz) <= 1e-4) return null;
+    return { ...l, nodeId: resolved, fx, fy, mz };
+  }).filter((l) => l !== null);
+  const cleanNodalLoads = [...rawCleanNodalLoads];
+  for (const promoted of promotedNodalLoads) {
+    const duplicate = cleanNodalLoads.some(
+      (nl) => nl.nodeId === promoted.nodeId && Math.hypot(nl.fx - promoted.fx, nl.fy - promoted.fy, nl.mz - promoted.mz) < 0.05
+    );
+    if (!duplicate) {
+      cleanNodalLoads.push(promoted);
+    }
+  }
+  return {
+    rawParsed,
+    cleanNodes,
+    cleanMembers: dedupedMembers,
+    cleanPointLoads,
+    cleanDistLoads: remappedDistLoads,
+    cleanMomentLoads,
+    cleanNodalLoads
+  };
+};
+var buildAuditModel = (clean) => {
+  const stypeRaw = String(clean.rawParsed.structureType || "truss");
+  const structureType = ["beam", "cantilever", "overhang", "continuous_beam", "frame", "truss"].includes(stypeRaw) ? stypeRaw : "truss";
+  const nodes = clean.cleanNodes.map((n) => ({
+    id: n.id,
+    label: n.label,
+    x: n.x,
+    y: n.y,
+    support: n.support
+  }));
+  const members = clean.cleanMembers.map((m) => ({
+    id: m.id,
+    label: m.label,
+    startNodeId: m.startNodeId,
+    endNodeId: m.endNodeId,
+    E: m.E,
+    A: m.A,
+    I: m.I,
+    h: m.h,
+    memberType: m.memberType || "truss"
+  }));
+  const loads = [
+    ...clean.cleanPointLoads.map((l, i) => ({
+      id: String(l.id || `p${i + 1}`),
+      type: "point",
+      memberId: String(l.memberId),
+      positionRatio: Number.isFinite(Number(l.positionRatio)) ? Number(l.positionRatio) : 0.5,
+      magnitude: Number(l.magnitude) || 0,
+      angleDeg: Number(l.angleDeg ?? 90),
+      direction: l.direction || void 0,
+      label: l.label ? String(l.label) : void 0
+    })),
+    ...clean.cleanDistLoads.map((l, i) => ({
+      id: String(l.id || `d${i + 1}`),
+      type: "distributed",
+      memberId: String(l.memberId),
+      startRatio: Number.isFinite(Number(l.startRatio)) ? Number(l.startRatio) : 0,
+      endRatio: Number.isFinite(Number(l.endRatio)) ? Number(l.endRatio) : 1,
+      startMag: Number(l.startMag) || 0,
+      endMag: Number(l.endMag) || 0,
+      direction: l.direction || "down",
+      label: l.label ? String(l.label) : void 0
+    })),
+    ...clean.cleanMomentLoads.map((l, i) => ({
+      id: String(l.id || `ml${i + 1}`),
+      type: "moment",
+      memberId: String(l.memberId),
+      positionRatio: Number.isFinite(Number(l.positionRatio)) ? Number(l.positionRatio) : 0.5,
+      magnitude: Number(l.magnitude) || 0,
+      label: l.label ? String(l.label) : void 0
+    })),
+    ...clean.cleanNodalLoads.map((l, i) => ({
+      id: String(l.id || `nl${i + 1}`),
+      type: "nodal",
+      nodeId: String(l.nodeId),
+      fx: Number(l.fx) || 0,
+      fy: Number(l.fy) || 0,
+      mz: Number(l.mz) || 0,
+      label: l.label ? String(l.label) : void 0
+    }))
+  ];
+  return {
+    id: "audit",
+    title: String(clean.rawParsed.title || "Audit"),
+    course: "Analisis Struktur",
+    structureType,
+    problemText: "",
+    materialName: String(clean.rawParsed.materialName || "Baja"),
+    units: { force: "kN", length: "m" },
+    nodes,
+    members,
+    loads,
+    meshRefinement: 4,
+    assumptions: []
+  };
+};
+var auditTopology = (clean) => {
+  const issues = [];
+  const adj = /* @__PURE__ */ new Map();
+  const nodeMap = new Map(clean.cleanNodes.map((n) => [n.id, n]));
+  for (const n of clean.cleanNodes) adj.set(n.id, /* @__PURE__ */ new Set());
+  for (const m of clean.cleanMembers) {
+    adj.get(m.startNodeId)?.add(m.endNodeId);
+    adj.get(m.endNodeId)?.add(m.startNodeId);
+  }
+  const isolated = clean.cleanNodes.filter((n) => (adj.get(n.id)?.size ?? 0) === 0);
+  if (isolated.length > 0) {
+    issues.push(
+      `Isolated nodes with ZERO connected bars: ${isolated.map((n) => `${n.id}(${n.label} @ ${n.x},${n.y})`).join(", ")}. Every joint in the drawing MUST have its connecting chords, verticals, and diagonals in "members"!`
+    );
+  }
+  const visited = /* @__PURE__ */ new Set();
+  let components = 0;
+  for (const n of clean.cleanNodes) {
+    if (visited.has(n.id)) continue;
+    components += 1;
+    const q = [n.id];
+    visited.add(n.id);
+    while (q.length > 0) {
+      const cur = q.shift();
+      for (const nb of adj.get(cur) || []) {
+        if (!visited.has(nb)) {
+          visited.add(nb);
+          q.push(nb);
+        }
+      }
+    }
+  }
+  if (components > 1 && clean.cleanNodes.length >= 3) {
+    issues.push(
+      `The structure is split into ${components} disconnected subgraphs. Check if horizontal connecting tie bars between towers/bays were omitted!`
+    );
+  }
+  const xs = clean.cleanNodes.map((n) => n.x);
+  const ys = clean.cleanNodes.map((n) => n.y);
+  const spanX = xs.length ? Math.max(1, Math.max(...xs) - Math.min(...xs)) : 1;
+  const maxY = ys.length ? Math.max(...ys) : 0;
+  const spanY = ys.length ? Math.max(1, Math.max(...ys) - Math.min(...ys)) : 1;
+  if (spanY > 15 * spanX && maxY >= 100) {
+    issues.push(
+      `Unrealistic Y scale (maxY=${maxY}m vs width=${spanX}m). You likely misread "N@Lm" bay notation (e.g. "2@2m"=4m, "3@2m"=6m, "7@2m"=14m) as "202m", "302m", "702m". Recompute EVERY node y-coordinate in true meters!`
+    );
+  }
+  const stype = String(clean.rawParsed.structureType || "");
+  const underConnectedTruss = stype === "truss" && clean.cleanNodes.length >= 6 && clean.cleanMembers.length < Math.round(clean.cleanNodes.length * 1.35);
+  if (underConnectedTruss) {
+    issues.push(
+      `Critically incomplete truss extraction (${clean.cleanMembers.length} bars for ${clean.cleanNodes.length} nodes). A complete 2D truss needs roughly 2*nodes - 3 bars (~${2 * clean.cleanNodes.length - 3} bars). Do NOT stop early \u2014 trace EVERY bay bottom-to-top across ALL towers and output ALL chords, verticals, horizontals, and single diagonals!`
+    );
+  }
+  const unbracedQuads = [];
+  const xBracedQuads = [];
+  if (stype === "truss" && clean.cleanNodes.length >= 4) {
+    const seenQuads = /* @__PURE__ */ new Set();
+    const ids = clean.cleanNodes.map((n) => n.id);
+    for (const aId of ids) {
+      const aNbrs = Array.from(adj.get(aId) || []);
+      for (let i = 0; i < aNbrs.length; i++) {
+        for (let j = i + 1; j < aNbrs.length; j++) {
+          const bId = aNbrs[i];
+          const dId = aNbrs[j];
+          const hasDiagBD = Boolean(adj.get(bId)?.has(dId));
+          const bNbrs = adj.get(bId) || /* @__PURE__ */ new Set();
+          const dNbrs = adj.get(dId) || /* @__PURE__ */ new Set();
+          for (const cId of bNbrs) {
+            if (cId === aId || cId === dId || !dNbrs.has(cId)) continue;
+            const hasDiagAC = Boolean(adj.get(aId)?.has(cId));
+            if (hasDiagBD !== hasDiagAC) continue;
+            const quadKey = [aId, bId, cId, dId].sort().join("|");
+            if (seenQuads.has(quadKey)) continue;
+            seenQuads.add(quadKey);
+            const pts = [aId, bId, cId, dId].map((id) => nodeMap.get(id)).filter(Boolean);
+            if (pts.length !== 4) continue;
+            const qxs = pts.map((p) => p.x);
+            const qys = pts.map((p) => p.y);
+            const qw = Math.max(...qxs) - Math.min(...qxs);
+            const qh = Math.max(...qys) - Math.min(...qys);
+            if (qw > 0.25 && qh > 0.25 && qw <= Math.max(4.5, spanX * 0.56) && qh <= 2.8) {
+              const quadLabel = `[${pts.map((p) => `${p.label}(${p.x},${p.y})`).join(" - ")}]`;
+              if (!hasDiagBD && !hasDiagAC) {
+                unbracedQuads.push(quadLabel);
+              } else if (hasDiagBD && hasDiagAC) {
+                const edgeDiag1 = clean.cleanMembers.find(
+                  (m) => m.startNodeId === aId && m.endNodeId === cId || m.startNodeId === cId && m.endNodeId === aId
+                );
+                const edgeDiag2 = clean.cleanMembers.find(
+                  (m) => m.startNodeId === bId && m.endNodeId === dId || m.startNodeId === dId && m.endNodeId === bId
+                );
+                const fmtDiag = (m) => {
+                  if (!m) return "";
+                  const s = nodeMap.get(m.startNodeId);
+                  const e = nodeMap.get(m.endNodeId);
+                  const slope = (e.x - s.x) * (e.y - s.y) < 0 ? "\\ (TL->BR)" : "/ (BL->TR)";
+                  return `${m.id}:${s.label}->${e.label} [${slope}]`;
+                };
+                xBracedQuads.push(`${quadLabel} has BOTH ${fmtDiag(edgeDiag1)} AND ${fmtDiag(edgeDiag2)}`);
+              }
+            }
+          }
+        }
+      }
+    }
+    if (unbracedQuads.length > 0) {
+      issues.push(
+        `Found ${unbracedQuads.length} un-braced rectangular/trapezoidal truss bay(s) missing diagonal bracing: ${unbracedQuads.slice(0, 8).join("; ")}. Inspect the photo closely inside EACH of these bays and add its visible diagonal bar ("/" or "\\") to "members"!`
+      );
+    }
+  }
+  const collinearUnbraced = [];
+  if (stype === "truss" && clean.cleanNodes.length >= 4) {
+    for (const n of clean.cleanNodes) {
+      if (n.support !== "none") continue;
+      const nbrIds = Array.from(adj.get(n.id) || []);
+      if (nbrIds.length !== 2) continue;
+      const nb1 = nodeMap.get(nbrIds[0]);
+      const nb2 = nodeMap.get(nbrIds[1]);
+      if (!nb1 || !nb2) continue;
+      const dx1 = nb1.x - n.x;
+      const dy1 = nb1.y - n.y;
+      const dx2 = nb2.x - n.x;
+      const dy2 = nb2.y - n.y;
+      const l1 = Math.hypot(dx1, dy1) || 1;
+      const l2 = Math.hypot(dx2, dy2) || 1;
+      const cross = Math.abs((dx1 * dy2 - dy1 * dx2) / (l1 * l2));
+      if (cross < 0.08) {
+        collinearUnbraced.push(`${n.label}(${n.id} @ ${n.x},${n.y})`);
+      }
+    }
+    if (collinearUnbraced.length > 0) {
+      issues.push(
+        `Found ${collinearUnbraced.length} unsupported truss joint(s) connected ONLY by two collinear straight bars (causing kinematic collapse): ${collinearUnbraced.join(", ")}. Inspect the photo at each listed node's exact (x, y) level and add the missing horizontal floor beam and/or diagonal brace connecting that joint to the opposite chord!`
+      );
+    }
+  }
+  let solverValid = true;
+  let maxDeflMM = 0;
+  if (clean.cleanNodes.length >= 2 && clean.cleanMembers.length >= 1) {
+    try {
+      const sim = solveStructure(buildAuditModel(clean));
+      solverValid = sim.valid;
+      maxDeflMM = sim.extrema.maxDeflectionMM;
+      if (!sim.valid || stype === "truss" && maxDeflMM > 250) {
+        issues.push(
+          `Structural stiffness verification failed (${!sim.valid ? sim.error || "singular stiffness matrix" : `collapse deflection \u03B4=${maxDeflMM.toFixed(1)} mm`}). Re-check ALL missing diagonal braces, horizontal floor/tie bars at every y-level, and exact support symbols (pin triangle on ground vs roller circle)!`
+        );
+      }
+    } catch {
+    }
+  }
+  const crossingFloorBars = [];
+  if (stype === "truss") {
+    for (let i = 0; i < clean.cleanMembers.length; i++) {
+      const m1 = clean.cleanMembers[i];
+      const a1 = nodeMap.get(m1.startNodeId);
+      const a2 = nodeMap.get(m1.endNodeId);
+      if (!a1 || !a2) continue;
+      const isHoriz1 = Math.abs(a2.y - a1.y) < 0.08 && Math.abs(a2.x - a1.x) > 0.25;
+      const isDiag1 = Math.abs(a2.x - a1.x) > 0.15 && Math.abs(a2.y - a1.y) > 0.15;
+      if (!isHoriz1 && !isDiag1) continue;
+      for (let j = i + 1; j < clean.cleanMembers.length; j++) {
+        const m2 = clean.cleanMembers[j];
+        if (m1.startNodeId === m2.startNodeId || m1.startNodeId === m2.endNodeId || m1.endNodeId === m2.startNodeId || m1.endNodeId === m2.endNodeId) {
+          continue;
+        }
+        const b1 = nodeMap.get(m2.startNodeId);
+        const b2 = nodeMap.get(m2.endNodeId);
+        if (!b1 || !b2) continue;
+        const isHoriz2 = Math.abs(b2.y - b1.y) < 0.08 && Math.abs(b2.x - b1.x) > 0.25;
+        const isDiag2 = Math.abs(b2.x - b1.x) > 0.15 && Math.abs(b2.y - b1.y) > 0.15;
+        if (!(isDiag1 && isHoriz2 || isDiag2 && isHoriz1)) continue;
+        const dx1 = a2.x - a1.x;
+        const dy1 = a2.y - a1.y;
+        const dx2 = b2.x - b1.x;
+        const dy2 = b2.y - b1.y;
+        const det = dx1 * dy2 - dy1 * dx2;
+        if (Math.abs(det) < 1e-6) continue;
+        const t = ((b1.x - a1.x) * dy2 - (b1.y - a1.y) * dx2) / det;
+        const u = ((b1.x - a1.x) * dy1 - (b1.y - a1.y) * dx1) / det;
+        if (t > 0.05 && t < 0.95 && u > 0.05 && u < 0.95) {
+          const diag = isDiag1 ? `${m1.id}(${a1.label}[${a1.x},${a1.y}]->${a2.label}[${a2.x},${a2.y}])` : `${m2.id}(${b1.label}[${b1.x},${b1.y}]->${b2.label}[${b2.x},${b2.y}])`;
+          const horiz = isHoriz1 ? `${m1.id}(${a1.label}->${a2.label} @ y=${a1.y})` : `${m2.id}(${b1.label}->${b2.label} @ y=${b1.y})`;
+          crossingFloorBars.push(`${diag} crosses horizontal floor bar ${horiz}`);
+        }
+      }
+    }
+    if (crossingFloorBars.length > 0) {
+      issues.push(
+        `Found ${crossingFloorBars.length} multi-story diagonal(s) crossing THROUGH an intermediate horizontal floor bar instead of connecting adjacent 1-story floor levels: ${crossingFloorBars.slice(0, 6).join("; ")}. Split/reconnect EVERY bay diagonal cleanly to connect adjacent floor levels (e.g. y_k to y_{k+1}) without jumping over floor bars!`
+      );
+    }
+  }
+  const horizontalSummary = clean.cleanMembers.map((m) => {
+    const n1 = nodeMap.get(m.startNodeId);
+    const n2 = nodeMap.get(m.endNodeId);
+    if (!n1 || !n2) return null;
+    if (Math.abs(n2.y - n1.y) > 0.08 || Math.abs(n2.x - n1.x) < 0.25) return null;
+    const left = n1.x <= n2.x ? n1 : n2;
+    const right = n1.x <= n2.x ? n2 : n1;
+    return {
+      y: left.y,
+      x: left.x,
+      text: `y=${left.y}: ${left.label}(${left.x})-${right.label}(${right.x}) [width=${(right.x - left.x).toFixed(2)}m]`
+    };
+  }).filter((h) => h !== null).sort((a, b) => a.y - b.y || a.x - b.x).map((h) => h.text);
+  const diagSummary = clean.cleanMembers.map((m) => {
+    const n1 = nodeMap.get(m.startNodeId);
+    const n2 = nodeMap.get(m.endNodeId);
+    if (!n1 || !n2) return null;
+    const dx = n2.x - n1.x;
+    const dy = n2.y - n1.y;
+    if (Math.abs(dx) <= 0.15 || Math.abs(dy) <= 0.15) return null;
+    const left = n1.x <= n2.x ? n1 : n2;
+    const right = n1.x <= n2.x ? n2 : n1;
+    const slope = (right.x - left.x) * (right.y - left.y) < 0 ? "\\ BLUE (TL->BR)" : "/ ORANGE (BL->TR)";
+    return {
+      minY: Math.min(n1.y, n2.y),
+      midX: (n1.x + n2.x) / 2,
+      text: `${m.id} (${left.label}[${left.x},${left.y}]->${right.label}[${right.x},${right.y}]): ${slope}`
+    };
+  }).filter((d) => d !== null).sort((a, b) => a.midX - b.midX || a.minY - b.minY).map((d) => d.text);
+  const totalExtractedLoads = clean.cleanNodalLoads.length + clean.cleanPointLoads.length + clean.cleanDistLoads.length + clean.cleanMomentLoads.length;
+  const descText = `${String(clean.rawParsed.title || "")} ${String(clean.rawParsed.extractedProblemText || "")}`.toLowerCase();
+  let consistencyPenalty = 0;
+  if (/(merata|terdistribusi|kN\/m|kn\/m|udl)/i.test(descText) && clean.cleanDistLoads.length === 0) {
+    consistencyPenalty += 180;
+    issues.push(
+      `CONSISTENCY ERROR: Problem text/title mentions a distributed load ("merata" / "kN/m"), but "distributedLoads" is EMPTY []. Inspect Image 1 (e.g. overhang/cantilever or beam) and populate "distributedLoads" immediately!`
+    );
+  }
+  if (/(segitiga|triangular|trapesium|linearly varying)/i.test(descText) && clean.cleanDistLoads.length > 0 && clean.cleanDistLoads.every((d) => Math.abs((Number(d.startMag) || 0) - (Number(d.endMag) || 0)) < 0.05)) {
+    consistencyPenalty += 140;
+    issues.push(
+      `CONSISTENCY ERROR: Problem describes a triangular/trapezoidal distributed load, but startMag equals endMag! Set exact varying startMag -> endMag (e.g. 0 -> q or q -> 0).`
+    );
+  }
+  if (/(momen|kn[·.\s*]?m\b)/i.test(descText) && clean.cleanMomentLoads.length === 0 && clean.cleanNodalLoads.every((l) => Math.abs(l.mz) <= 1e-4)) {
+    consistencyPenalty += 180;
+    issues.push(
+      `CONSISTENCY ERROR: Problem text/title mentions a concentrated moment ("momen" / "kN\xB7m"), but "momentLoads" is EMPTY [] and all nodal mz=0! Extract the curved moment arrow into "momentLoads" (memberId, positionRatio, magnitude negative for CW, positive for CCW)!`
+    );
+  }
+  if (/(jepit|kantilever|cantilever)/i.test(descText) && clean.cleanNodes.every((n) => n.support !== "fixed")) {
+    consistencyPenalty += 140;
+    issues.push(
+      `CONSISTENCY ERROR: Problem mentions fixed/cantilever ("jepit"), but NO node has support="fixed"!`
+    );
+  }
+  if (/(angin|horizontal|mendatar|ke kanan|ke kiri)/i.test(descText) && clean.cleanNodalLoads.every((l) => Math.abs(l.fx) <= 1e-4) && clean.cleanPointLoads.every((l) => l.direction !== "left" && l.direction !== "right" && l.direction !== "angled") && clean.cleanDistLoads.every((l) => l.direction !== "left" && l.direction !== "right" && l.direction !== "local_perp")) {
+    consistencyPenalty += 140;
+    issues.push(
+      `CONSISTENCY ERROR: Problem describes horizontal/lateral loading ("horizontal"/"angin"/"ke kanan"/"ke kiri"), but no load has horizontal Fx or direction "left"/"right"!`
+    );
+  }
+  if (/(ke atas|mengangkat|upward)/i.test(descText) && clean.cleanNodalLoads.every((l) => l.fy <= 1e-4) && clean.cleanPointLoads.every((l) => l.direction !== "up" && Number(l.angleDeg) !== -90) && clean.cleanDistLoads.every((l) => l.direction !== "up")) {
+    consistencyPenalty += 140;
+    issues.push(
+      `CONSISTENCY ERROR: Problem describes an upward load ("ke atas"), but no load has upward fy>0 or direction="up" / angleDeg=-90!`
+    );
+  }
+  if (/(miring|sudut|\b\d{1,2}\s*°)/i.test(descText) && clean.cleanNodalLoads.every((l) => Math.abs(l.fx) <= 1e-4) && clean.cleanPointLoads.every((l) => l.direction !== "angled" && (Math.abs(Math.abs(Number(l.angleDeg)) - 90) < 1 || Number(l.angleDeg) === 0 || Number(l.angleDeg) === 180))) {
+    consistencyPenalty += 130;
+    issues.push(
+      `CONSISTENCY ERROR: Problem mentions an angled/inclined force ("miring"/"sudut"/degrees), yet ALL forces are purely vertical/horizontal! Extract exact angled vector (direction="angled" + angleDeg or both fx and fy components).`
+    );
+  }
+  if (clean.cleanPointLoads.length > 0) {
+    const missingJointLoads = clean.cleanNodes.filter((n) => {
+      if (n.support !== "none") return false;
+      const lbl = n.label.trim().toLowerCase();
+      if (lbl.length !== 1 || !/^[a-z]$/.test(lbl)) return false;
+      const mentionsJointLoad = new RegExp(`(?:titik|simpul|joint|di|pada)\\s+${lbl}\\b[^.;\\n]{0,40}\\bkn\\b`, "i").test(descText);
+      if (!mentionsJointLoad) return false;
+      return !clean.cleanNodalLoads.some((nl) => nl.nodeId === n.id);
+    });
+    if (missingJointLoads.length > 0) {
+      consistencyPenalty += 140;
+      issues.push(
+        `CONSISTENCY ERROR: Problem text states a concentrated force acting directly at joint(s) ${missingJointLoads.map((n) => `${n.label}(${n.id})`).join(", ")}, but nodalLoads has no load there while pointLoads is non-empty. Move any joint-aligned force into nodalLoads!`
+      );
+    }
+  }
+  const supportNodes = clean.cleanNodes.filter((n) => n.support !== "none");
+  if (stype !== "truss" && supportNodes.length >= 2 && supportNodes.every((n) => Math.abs(n.y) < 0.05) && /\bkolom\b[^.\n]{0,40}\b(\d+(?:[.,]\d+)?)\s*m\b/i.test(descText)) {
+    const colHeights = [...descText.matchAll(/\bkolom\b[^.\n]{0,40}\b(\d+(?:[.,]\d+)?)\s*m\b/gi)].map((m) => Number(m[1].replace(",", "."))).filter((v) => Number.isFinite(v) && v > 0);
+    if (colHeights.some((ch) => Math.abs(ch - maxY) > 0.5)) {
+      consistencyPenalty += 120;
+      issues.push(
+        `CONSISTENCY ERROR: Text mentions a column height (${colHeights.join("m, ")}m) different from frame elevation maxY=${maxY}m, yet ALL supports are placed at y=0! Check if one support rests at a higher elevation (e.g. y = ${maxY} - ${colHeights[0]}).`
+      );
+    }
+  }
+  const score = (solverValid && maxDeflMM <= 250 ? 1e3 : 0) + (totalExtractedLoads > 0 ? 120 : -300) - consistencyPenalty + (isolated.length === 0 ? 150 : -isolated.length * 35) + (components <= 1 ? 120 : -components * 50) - (underConnectedTruss ? 450 : 0) - unbracedQuads.length * 40 - collinearUnbraced.length * 40 - crossingFloorBars.length * 50;
+  return {
+    issues,
+    xBracedQuads,
+    diagSummary,
+    horizontalSummary,
+    isolatedCount: isolated.length,
+    components,
+    unbracedCount: unbracedQuads.length,
+    collinearCount: collinearUnbraced.length,
+    xBracedCount: xBracedQuads.length,
+    solverValid,
+    maxDeflMM,
+    score
+  };
+};
 async function handleAiRecognize(req, res) {
   if (req.method === "OPTIONS") {
     sendJson(res, 204, {});
@@ -2525,907 +3426,6 @@ RULES:
    - "distributedLoads": UDL/triangular/trapezoidal banks; startRatio..endRatio (0..1), POSITIVE startMag & endMag (kN/m), direction: "down" (vertical \u2193 on horiz/sloped beam), "up" (\u2191), "left" (\u2190 lateral on column), "right" (\u2192 lateral), or "local_perp".
    - Set memberType="truss" for unloaded axial bars; "beam" or "column" for loaded/flexural/cantilever members.
 9. Provide default steel assumptions in Indonesian in "assumptions".`;
-    const recognitionSchema = {
-      type: SchemaType.OBJECT,
-      properties: {
-        isReadable: { type: SchemaType.BOOLEAN },
-        clarificationNeeded: { type: SchemaType.STRING },
-        title: { type: SchemaType.STRING },
-        structureType: { type: SchemaType.STRING },
-        materialName: { type: SchemaType.STRING },
-        extractedProblemText: { type: SchemaType.STRING },
-        assumptions: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
-        nodes: {
-          type: SchemaType.ARRAY,
-          items: {
-            type: SchemaType.OBJECT,
-            properties: {
-              id: { type: SchemaType.STRING },
-              label: { type: SchemaType.STRING },
-              x: { type: SchemaType.NUMBER },
-              y: { type: SchemaType.NUMBER },
-              support: { type: SchemaType.STRING }
-            },
-            required: ["id", "label", "x", "y", "support"]
-          }
-        },
-        members: {
-          type: SchemaType.ARRAY,
-          items: {
-            type: SchemaType.OBJECT,
-            properties: {
-              id: { type: SchemaType.STRING },
-              label: { type: SchemaType.STRING },
-              startNodeId: { type: SchemaType.STRING },
-              endNodeId: { type: SchemaType.STRING },
-              E: { type: SchemaType.NUMBER },
-              A: { type: SchemaType.NUMBER },
-              I: { type: SchemaType.NUMBER },
-              h: { type: SchemaType.NUMBER },
-              memberType: { type: SchemaType.STRING }
-            },
-            required: ["id", "label", "startNodeId", "endNodeId", "memberType"]
-          }
-        },
-        pointLoads: {
-          type: SchemaType.ARRAY,
-          items: {
-            type: SchemaType.OBJECT,
-            properties: {
-              id: { type: SchemaType.STRING },
-              memberId: { type: SchemaType.STRING },
-              positionRatio: { type: SchemaType.NUMBER },
-              magnitude: { type: SchemaType.NUMBER },
-              angleDeg: { type: SchemaType.NUMBER },
-              direction: { type: SchemaType.STRING },
-              label: { type: SchemaType.STRING }
-            },
-            required: ["id", "memberId", "positionRatio", "magnitude", "angleDeg", "direction"]
-          }
-        },
-        distributedLoads: {
-          type: SchemaType.ARRAY,
-          items: {
-            type: SchemaType.OBJECT,
-            properties: {
-              id: { type: SchemaType.STRING },
-              memberId: { type: SchemaType.STRING },
-              startRatio: { type: SchemaType.NUMBER },
-              endRatio: { type: SchemaType.NUMBER },
-              startMag: { type: SchemaType.NUMBER },
-              endMag: { type: SchemaType.NUMBER },
-              direction: { type: SchemaType.STRING },
-              label: { type: SchemaType.STRING }
-            },
-            required: ["id", "memberId", "startRatio", "endRatio", "startMag", "endMag", "direction"]
-          }
-        },
-        momentLoads: {
-          type: SchemaType.ARRAY,
-          items: {
-            type: SchemaType.OBJECT,
-            properties: {
-              id: { type: SchemaType.STRING },
-              memberId: { type: SchemaType.STRING },
-              positionRatio: { type: SchemaType.NUMBER },
-              magnitude: { type: SchemaType.NUMBER },
-              label: { type: SchemaType.STRING }
-            },
-            required: ["id", "memberId", "positionRatio", "magnitude"]
-          }
-        },
-        nodalLoads: {
-          type: SchemaType.ARRAY,
-          items: {
-            type: SchemaType.OBJECT,
-            properties: {
-              id: { type: SchemaType.STRING },
-              nodeId: { type: SchemaType.STRING },
-              fx: { type: SchemaType.NUMBER },
-              fy: { type: SchemaType.NUMBER },
-              mz: { type: SchemaType.NUMBER },
-              label: { type: SchemaType.STRING }
-            },
-            required: ["id", "nodeId", "fx", "fy", "mz"]
-          }
-        }
-      },
-      required: [
-        "isReadable",
-        "title",
-        "structureType",
-        "extractedProblemText",
-        "nodes",
-        "members",
-        "pointLoads",
-        "distributedLoads",
-        "momentLoads",
-        "nodalLoads"
-      ]
-    };
-    const sanitizeRecognized = (rawParsed) => {
-      const seenNodeIds = /* @__PURE__ */ new Set();
-      const rawNodes = Array.isArray(rawParsed.nodes) ? rawParsed.nodes : [];
-      const cleanNodes = [];
-      const nodeAliasMap = /* @__PURE__ */ new Map();
-      for (let idx = 0; idx < rawNodes.length; idx++) {
-        const n = rawNodes[idx];
-        const rawId = String(n.id || `n${idx + 1}`).trim() || `n${idx + 1}`;
-        const nx = Number.isFinite(Number(n.x)) ? Number(n.x) : 0;
-        const ny = Number.isFinite(Number(n.y)) ? Number(n.y) : 0;
-        const nSupp = ["none", "pin", "roller", "roller_x", "fixed"].includes(String(n.support)) ? String(n.support) : "none";
-        const coordDup = cleanNodes.find((existing) => Math.hypot(existing.x - nx, existing.y - ny) < 0.05);
-        if (coordDup) {
-          if (coordDup.support === "none" && nSupp !== "none") {
-            coordDup.support = nSupp;
-          }
-          if (!nodeAliasMap.has(rawId)) nodeAliasMap.set(rawId, coordDup.id);
-          continue;
-        }
-        let id = rawId;
-        if (seenNodeIds.has(id)) {
-          let suffix = 2;
-          while (seenNodeIds.has(`${id}_${suffix}`)) suffix += 1;
-          id = `${id}_${suffix}`;
-        }
-        seenNodeIds.add(id);
-        cleanNodes.push({
-          ...n,
-          id,
-          label: String(n.label || id),
-          x: nx,
-          y: ny,
-          support: nSupp
-        });
-      }
-      const validNodeMap = new Map(cleanNodes.map((n) => [n.id, n]));
-      const labelCounts = /* @__PURE__ */ new Map();
-      for (const n of cleanNodes) {
-        const l = n.label.trim().toLowerCase();
-        labelCounts.set(l, (labelCounts.get(l) ?? 0) + 1);
-      }
-      const labelLookup = /* @__PURE__ */ new Map();
-      for (const n of cleanNodes) {
-        const lowerLabel = n.label.trim().toLowerCase();
-        if ((labelCounts.get(lowerLabel) ?? 0) === 1 && !labelLookup.has(lowerLabel)) {
-          labelLookup.set(lowerLabel, n.id);
-        }
-        const stripped = n.id.replace(/^n/i, "").toLowerCase();
-        if (stripped && !labelLookup.has(stripped)) labelLookup.set(stripped, n.id);
-      }
-      const resolveNodeId = (ref) => {
-        const trimmed = ref.trim();
-        if (validNodeMap.has(trimmed)) return trimmed;
-        if (nodeAliasMap.has(trimmed)) return nodeAliasMap.get(trimmed);
-        const lower = trimmed.toLowerCase();
-        if (labelLookup.has(lower)) return labelLookup.get(lower);
-        const withPrefix = `n${trimmed}`;
-        if (validNodeMap.has(withPrefix)) return withPrefix;
-        if (nodeAliasMap.has(withPrefix)) return nodeAliasMap.get(withPrefix);
-        return "";
-      };
-      const seenMemberIds = /* @__PURE__ */ new Set();
-      const seenEdgePairs = /* @__PURE__ */ new Set();
-      const flippedMemberIds = /* @__PURE__ */ new Set();
-      const rawMembers = Array.isArray(rawParsed.members) ? rawParsed.members : [];
-      const cleanMembers = rawMembers.map((m, idx) => {
-        let id = String(m.id || `m${idx + 1}`).trim() || `m${idx + 1}`;
-        if (seenMemberIds.has(id)) {
-          let suffix = 2;
-          while (seenMemberIds.has(`${id}_${suffix}`)) suffix += 1;
-          id = `${id}_${suffix}`;
-        }
-        seenMemberIds.add(id);
-        const sId = resolveNodeId(String(m.startNodeId || ""));
-        const eId = resolveNodeId(String(m.endNodeId || ""));
-        const n1 = validNodeMap.get(sId);
-        const n2 = validNodeMap.get(eId);
-        if (!n1 || !n2 || sId === eId) return null;
-        if (Math.hypot(n2.x - n1.x, n2.y - n1.y) < 1e-5) return null;
-        const pairKey = [sId, eId].sort().join("::");
-        if (seenEdgePairs.has(pairKey)) return null;
-        seenEdgePairs.add(pairKey);
-        const dx = n2.x - n1.x;
-        const dy = n2.y - n1.y;
-        const needsCanonicalFlip = Math.abs(dx) > 0.05 && dx < 0 || Math.abs(dx) <= 0.05 && dy < 0;
-        const finalStartId = needsCanonicalFlip ? eId : sId;
-        const finalEndId = needsCanonicalFlip ? sId : eId;
-        const finalN1 = needsCanonicalFlip ? n2 : n1;
-        const finalN2 = needsCanonicalFlip ? n1 : n2;
-        if (needsCanonicalFlip) {
-          flippedMemberIds.add(id);
-        }
-        let cleanLabel = String(m.label || `${finalN1.label}-${finalN2.label}`);
-        if (needsCanonicalFlip && cleanLabel === `${n1.label}-${n2.label}`) {
-          cleanLabel = `${finalN1.label}-${finalN2.label}`;
-        }
-        const defaultMemberType = rawParsed.structureType === "truss" ? "truss" : "beam";
-        return {
-          ...m,
-          id,
-          label: cleanLabel,
-          startNodeId: finalStartId,
-          endNodeId: finalEndId,
-          E: Number(m.E) > 0 ? Number(m.E) : 200,
-          A: Number(m.A) > 0 ? Number(m.A) : 53.8,
-          I: Number(m.I) > 0 ? Number(m.I) : 8356,
-          h: Number(m.h) > 0 ? Number(m.h) : 300,
-          memberType: ["beam", "column", "truss"].includes(String(m.memberType)) ? String(m.memberType) : defaultMemberType
-        };
-      }).filter((m) => m !== null);
-      const redundantParentSubMap = /* @__PURE__ */ new Map();
-      const redundantParentIds = /* @__PURE__ */ new Set();
-      for (const m of cleanMembers) {
-        const a = validNodeMap.get(m.startNodeId);
-        const b = validNodeMap.get(m.endNodeId);
-        if (!a || !b) continue;
-        const ux = b.x - a.x;
-        const uy = b.y - a.y;
-        const lenSq = ux * ux + uy * uy;
-        const len = Math.sqrt(lenSq);
-        if (len < 1e-4) continue;
-        const collinearSegments = [];
-        for (const other of cleanMembers) {
-          if (other.id === m.id) continue;
-          const o1 = validNodeMap.get(other.startNodeId);
-          const o2 = validNodeMap.get(other.endNodeId);
-          if (!o1 || !o2) continue;
-          const t1 = ((o1.x - a.x) * ux + (o1.y - a.y) * uy) / lenSq;
-          const t2 = ((o2.x - a.x) * ux + (o2.y - a.y) * uy) / lenSq;
-          const perp1 = Math.abs((o1.x - a.x) * uy - (o1.y - a.y) * ux) / len;
-          const perp2 = Math.abs((o2.x - a.x) * uy - (o2.y - a.y) * ux) / len;
-          if (perp1 > 0.05 || perp2 > 0.05) continue;
-          const tMin = Math.min(t1, t2);
-          const tMax = Math.max(t1, t2);
-          if (tMin >= -0.02 && tMax <= 1.02 && tMax - tMin < 0.98 && tMax - tMin > 0.02) {
-            collinearSegments.push({ sub: other, tStart: t1, tEnd: t2 });
-          }
-        }
-        if (collinearSegments.length >= 2) {
-          const sorted = [...collinearSegments].sort(
-            (s1, s2) => Math.min(s1.tStart, s1.tEnd) - Math.min(s2.tStart, s2.tEnd)
-          );
-          let coveredUntil = 0;
-          let isFullyCovered = true;
-          for (const seg of sorted) {
-            const sMin = Math.min(seg.tStart, seg.tEnd);
-            const sMax = Math.max(seg.tStart, seg.tEnd);
-            if (sMin > coveredUntil + 0.03) {
-              isFullyCovered = false;
-              break;
-            }
-            coveredUntil = Math.max(coveredUntil, sMax);
-          }
-          if (isFullyCovered && coveredUntil >= 0.97) {
-            redundantParentIds.add(m.id);
-            redundantParentSubMap.set(m.id, sorted);
-          }
-        }
-      }
-      const dedupedMembers = redundantParentIds.size > 0 ? cleanMembers.filter((m) => !redundantParentIds.has(m.id)) : cleanMembers;
-      const memberLookup = /* @__PURE__ */ new Map();
-      const normKey = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
-      for (const m of cleanMembers) {
-        memberLookup.set(m.id.toLowerCase(), m);
-        memberLookup.set(normKey(m.id), m);
-        memberLookup.set(normKey(m.label), m);
-        const n1 = validNodeMap.get(m.startNodeId);
-        const n2 = validNodeMap.get(m.endNodeId);
-        if (n1 && n2) {
-          const k12 = normKey(`${n1.label}${n2.label}`);
-          const k21 = normKey(`${n2.label}${n1.label}`);
-          if (!memberLookup.has(k12)) memberLookup.set(k12, m);
-          if (!memberLookup.has(k21)) memberLookup.set(k21, m);
-        }
-      }
-      const resolveMember = (ref) => {
-        const trimmed = ref.trim();
-        if (!trimmed) return void 0;
-        return memberLookup.get(trimmed.toLowerCase()) || memberLookup.get(normKey(trimmed));
-      };
-      const promotedNodalLoads = [];
-      const remapMemberLoadRatio = (memberId, posRatio) => {
-        const subs = redundantParentSubMap.get(memberId);
-        if (!subs || subs.length === 0) {
-          return { targetMemberId: memberId, mappedRatio: posRatio };
-        }
-        const match = subs.find(
-          (seg) => posRatio >= Math.min(seg.tStart, seg.tEnd) - 0.02 && posRatio <= Math.max(seg.tStart, seg.tEnd) + 0.02
-        ) || subs[0];
-        const span = match.tEnd - match.tStart;
-        const localRatio = Math.abs(span) > 1e-4 ? (posRatio - match.tStart) / span : 0.5;
-        return {
-          targetMemberId: match.sub.id,
-          mappedRatio: Math.max(0, Math.min(1, Number(localRatio.toFixed(6))))
-        };
-      };
-      const lookupSet = new Map(dedupedMembers.map((m) => [m.id, m]));
-      const remapResolvedMember = (resolved, rawRatio) => {
-        if (!resolved) return null;
-        if (!redundantParentIds.has(resolved.id)) {
-          return { member: resolved, ratio: rawRatio };
-        }
-        const { targetMemberId, mappedRatio } = remapMemberLoadRatio(resolved.id, rawRatio);
-        const subMember = lookupSet.get(targetMemberId);
-        return subMember ? { member: subMember, ratio: mappedRatio } : null;
-      };
-      const cleanPointLoads = (Array.isArray(rawParsed.pointLoads) ? rawParsed.pointLoads : []).map((l, idx) => {
-        const resolved = resolveMember(String(l.memberId || ""));
-        const rawMag = Number(l.magnitude) || 0;
-        if (!resolved || Math.abs(rawMag) <= 1e-4) return null;
-        const rawDir = String(l.direction || "").toLowerCase();
-        const dirEnum = ["down", "up", "left", "right", "angled"].includes(rawDir) ? rawDir : void 0;
-        const dirAngle = angleDegFromDirection(dirEnum);
-        let angleDeg = dirAngle !== null ? dirAngle : Number(l.angleDeg ?? 90);
-        let mag = rawMag;
-        let finalDir = dirEnum;
-        if (mag < 0) {
-          mag = Math.abs(mag);
-          angleDeg = (angleDeg + 180 + 540) % 360 - 180;
-          if (dirEnum === "down") finalDir = "up";
-          else if (dirEnum === "up") finalDir = "down";
-          else if (dirEnum === "left") finalDir = "right";
-          else if (dirEnum === "right") finalDir = "left";
-        }
-        const rawPosRatio = Number(l.positionRatio);
-        let posRatio = Math.max(0, Math.min(1, Number.isFinite(rawPosRatio) ? rawPosRatio : 0.5));
-        if (flippedMemberIds.has(resolved.id)) {
-          posRatio = Number((1 - posRatio).toFixed(6));
-        }
-        const remapped = remapResolvedMember(resolved, posRatio);
-        const finalMember = remapped ? remapped.member : resolved;
-        posRatio = remapped ? remapped.ratio : posRatio;
-        if (posRatio <= 0.015 || posRatio >= 0.985) {
-          const targetNodeId = posRatio <= 0.015 ? finalMember.startNodeId : finalMember.endNodeId;
-          const { fx, fy } = resolvePointLoadVector(mag, angleDeg);
-          promotedNodalLoads.push({
-            id: String(l.id || `nl_pt_${idx + 1}`),
-            nodeId: targetNodeId,
-            fx: Number(fx.toFixed(4)),
-            fy: Number(fy.toFixed(4)),
-            mz: 0,
-            label: l.label ? String(l.label) : void 0
-          });
-          return null;
-        }
-        return {
-          ...l,
-          memberId: finalMember.id,
-          positionRatio: posRatio,
-          magnitude: mag,
-          angleDeg,
-          direction: finalDir
-        };
-      }).filter((l) => l !== null);
-      const cleanDistLoads = (Array.isArray(rawParsed.distributedLoads) ? rawParsed.distributedLoads : []).map((l) => {
-        const resolved = resolveMember(String(l.memberId || ""));
-        let sMag = Number(l.startMag) || 0;
-        let eMag = Number(l.endMag ?? l.startMag) || 0;
-        if (!resolved || Math.abs(sMag) <= 1e-4 && Math.abs(eMag) <= 1e-4) return null;
-        const rawDir = String(l.direction || "down").toLowerCase();
-        let direction = [
-          "down",
-          "up",
-          "left",
-          "right",
-          "local_perp"
-        ].includes(rawDir) ? rawDir : "down";
-        if (sMag <= 0 && eMag <= 0 && (sMag < 0 || eMag < 0)) {
-          sMag = Math.abs(sMag);
-          eMag = Math.abs(eMag);
-          if (direction === "down") direction = "up";
-          else if (direction === "up") direction = "down";
-          else if (direction === "left") direction = "right";
-          else if (direction === "right") direction = "left";
-        }
-        const rawStartRatio = Number(l.startRatio);
-        const rawEndRatio = Number(l.endRatio);
-        let startRatio = Math.max(0, Math.min(1, Number.isFinite(rawStartRatio) ? rawStartRatio : 0));
-        let endRatio = Math.max(0, Math.min(1, Number.isFinite(rawEndRatio) ? rawEndRatio : 1));
-        if (startRatio > endRatio) {
-          [startRatio, endRatio] = [endRatio, startRatio];
-          [sMag, eMag] = [eMag, sMag];
-        }
-        if (flippedMemberIds.has(resolved.id)) {
-          const flippedStart = Number((1 - endRatio).toFixed(6));
-          const flippedEnd = Number((1 - startRatio).toFixed(6));
-          startRatio = flippedStart;
-          endRatio = flippedEnd;
-          [sMag, eMag] = [eMag, sMag];
-        }
-        return {
-          ...l,
-          memberId: resolved.id,
-          startRatio,
-          endRatio,
-          startMag: sMag,
-          endMag: eMag,
-          direction
-        };
-      }).filter((l) => l !== null);
-      const cleanMomentLoads = (Array.isArray(rawParsed.momentLoads) ? rawParsed.momentLoads : []).map((l) => {
-        const resolved = resolveMember(String(l.memberId || ""));
-        const mag = Number(l.magnitude) || 0;
-        if (!resolved || Math.abs(mag) <= 1e-4) return null;
-        const rawPosRatio = Number(l.positionRatio);
-        let posRatio = Math.max(0, Math.min(1, Number.isFinite(rawPosRatio) ? rawPosRatio : 0.5));
-        if (flippedMemberIds.has(resolved.id)) {
-          posRatio = Number((1 - posRatio).toFixed(6));
-        }
-        const remapped = remapResolvedMember(resolved, posRatio);
-        const finalMember = remapped ? remapped.member : resolved;
-        posRatio = remapped ? remapped.ratio : posRatio;
-        return { ...l, memberId: finalMember.id, positionRatio: posRatio, magnitude: mag };
-      }).filter((l) => l !== null);
-      const remappedDistLoads = [];
-      for (const dl of cleanDistLoads) {
-        const mId = String(dl.memberId || "");
-        const subs = redundantParentSubMap.get(mId);
-        if (!subs || subs.length === 0) {
-          remappedDistLoads.push(dl);
-          continue;
-        }
-        const dlStart = Number(dl.startRatio ?? 0);
-        const dlEnd = Number(dl.endRatio ?? 1);
-        const dlStartMag = Number(dl.startMag ?? 0);
-        const dlEndMag = Number(dl.endMag ?? dlStartMag);
-        for (let idx = 0; idx < subs.length; idx += 1) {
-          const seg = subs[idx];
-          const sMin = Math.min(seg.tStart, seg.tEnd);
-          const sMax = Math.max(seg.tStart, seg.tEnd);
-          const oStart = Math.max(dlStart, sMin);
-          const oEnd = Math.min(dlEnd, sMax);
-          if (oEnd - oStart <= 0.01) continue;
-          const totalSpan = Math.max(1e-4, dlEnd - dlStart);
-          const qAtStart = dlStartMag + (dlEndMag - dlStartMag) * (oStart - dlStart) / totalSpan;
-          const qAtEnd = dlStartMag + (dlEndMag - dlStartMag) * (oEnd - dlStart) / totalSpan;
-          const subSpan = seg.tEnd - seg.tStart;
-          let r1 = Math.abs(subSpan) > 1e-4 ? (oStart - seg.tStart) / subSpan : 0;
-          let r2 = Math.abs(subSpan) > 1e-4 ? (oEnd - seg.tStart) / subSpan : 1;
-          let q1 = qAtStart;
-          let q2 = qAtEnd;
-          if (r1 > r2) {
-            [r1, r2] = [r2, r1];
-            [q1, q2] = [q2, q1];
-          }
-          remappedDistLoads.push({
-            ...dl,
-            id: `${String(dl.id || "dl")}_s${idx + 1}`,
-            memberId: seg.sub.id,
-            startRatio: Math.max(0, Math.min(1, Number(r1.toFixed(6)))),
-            endRatio: Math.max(0, Math.min(1, Number(r2.toFixed(6)))),
-            startMag: Number(q1.toFixed(4)),
-            endMag: Number(q2.toFixed(4))
-          });
-        }
-      }
-      const flexuralMemberIds = /* @__PURE__ */ new Set([
-        ...cleanPointLoads.map((l) => l.memberId),
-        ...remappedDistLoads.map((l) => String(l.memberId)),
-        ...cleanMomentLoads.map((l) => l.memberId)
-      ]);
-      for (const m of dedupedMembers) {
-        if (m.memberType === "truss" && flexuralMemberIds.has(m.id)) {
-          const n1 = validNodeMap.get(m.startNodeId);
-          const n2 = validNodeMap.get(m.endNodeId);
-          const isVertical = n1 && n2 && Math.abs(n2.x - n1.x) < 0.25;
-          m.memberType = isVertical ? "column" : "beam";
-        }
-      }
-      const rawCleanNodalLoads = (Array.isArray(rawParsed.nodalLoads) ? rawParsed.nodalLoads : []).map((l) => {
-        const resolved = resolveNodeId(String(l.nodeId || ""));
-        const fx = Number(l.fx) || 0;
-        const fy = Number(l.fy) || 0;
-        const mz = Number(l.mz) || 0;
-        if (!resolved || Math.hypot(fx, fy, mz) <= 1e-4) return null;
-        return { ...l, nodeId: resolved, fx, fy, mz };
-      }).filter((l) => l !== null);
-      const cleanNodalLoads = [...rawCleanNodalLoads];
-      for (const promoted of promotedNodalLoads) {
-        const duplicate = cleanNodalLoads.some(
-          (nl) => nl.nodeId === promoted.nodeId && Math.hypot(nl.fx - promoted.fx, nl.fy - promoted.fy, nl.mz - promoted.mz) < 0.05
-        );
-        if (!duplicate) {
-          cleanNodalLoads.push(promoted);
-        }
-      }
-      return {
-        rawParsed,
-        cleanNodes,
-        cleanMembers: dedupedMembers,
-        cleanPointLoads,
-        cleanDistLoads: remappedDistLoads,
-        cleanMomentLoads,
-        cleanNodalLoads
-      };
-    };
-    const buildAuditModel = (clean) => {
-      const stypeRaw = String(clean.rawParsed.structureType || "truss");
-      const structureType = ["beam", "cantilever", "overhang", "continuous_beam", "frame", "truss"].includes(stypeRaw) ? stypeRaw : "truss";
-      const nodes = clean.cleanNodes.map((n) => ({
-        id: n.id,
-        label: n.label,
-        x: n.x,
-        y: n.y,
-        support: n.support
-      }));
-      const members = clean.cleanMembers.map((m) => ({
-        id: m.id,
-        label: m.label,
-        startNodeId: m.startNodeId,
-        endNodeId: m.endNodeId,
-        E: m.E,
-        A: m.A,
-        I: m.I,
-        h: m.h,
-        memberType: m.memberType || "truss"
-      }));
-      const loads = [
-        ...clean.cleanPointLoads.map((l, i) => ({
-          id: String(l.id || `p${i + 1}`),
-          type: "point",
-          memberId: String(l.memberId),
-          positionRatio: Number.isFinite(Number(l.positionRatio)) ? Number(l.positionRatio) : 0.5,
-          magnitude: Number(l.magnitude) || 0,
-          angleDeg: Number(l.angleDeg ?? 90),
-          direction: l.direction || void 0,
-          label: l.label ? String(l.label) : void 0
-        })),
-        ...clean.cleanDistLoads.map((l, i) => ({
-          id: String(l.id || `d${i + 1}`),
-          type: "distributed",
-          memberId: String(l.memberId),
-          startRatio: Number.isFinite(Number(l.startRatio)) ? Number(l.startRatio) : 0,
-          endRatio: Number.isFinite(Number(l.endRatio)) ? Number(l.endRatio) : 1,
-          startMag: Number(l.startMag) || 0,
-          endMag: Number(l.endMag) || 0,
-          direction: l.direction || "down",
-          label: l.label ? String(l.label) : void 0
-        })),
-        ...clean.cleanMomentLoads.map((l, i) => ({
-          id: String(l.id || `ml${i + 1}`),
-          type: "moment",
-          memberId: String(l.memberId),
-          positionRatio: Number.isFinite(Number(l.positionRatio)) ? Number(l.positionRatio) : 0.5,
-          magnitude: Number(l.magnitude) || 0,
-          label: l.label ? String(l.label) : void 0
-        })),
-        ...clean.cleanNodalLoads.map((l, i) => ({
-          id: String(l.id || `nl${i + 1}`),
-          type: "nodal",
-          nodeId: String(l.nodeId),
-          fx: Number(l.fx) || 0,
-          fy: Number(l.fy) || 0,
-          mz: Number(l.mz) || 0,
-          label: l.label ? String(l.label) : void 0
-        }))
-      ];
-      return {
-        id: "audit",
-        title: String(clean.rawParsed.title || "Audit"),
-        course: "Analisis Struktur",
-        structureType,
-        problemText: "",
-        materialName: String(clean.rawParsed.materialName || "Baja"),
-        units: { force: "kN", length: "m" },
-        nodes,
-        members,
-        loads,
-        meshRefinement: 4,
-        assumptions: []
-      };
-    };
-    const auditTopology = (clean) => {
-      const issues = [];
-      const adj = /* @__PURE__ */ new Map();
-      const nodeMap = new Map(clean.cleanNodes.map((n) => [n.id, n]));
-      for (const n of clean.cleanNodes) adj.set(n.id, /* @__PURE__ */ new Set());
-      for (const m of clean.cleanMembers) {
-        adj.get(m.startNodeId)?.add(m.endNodeId);
-        adj.get(m.endNodeId)?.add(m.startNodeId);
-      }
-      const isolated = clean.cleanNodes.filter((n) => (adj.get(n.id)?.size ?? 0) === 0);
-      if (isolated.length > 0) {
-        issues.push(
-          `Isolated nodes with ZERO connected bars: ${isolated.map((n) => `${n.id}(${n.label} @ ${n.x},${n.y})`).join(", ")}. Every joint in the drawing MUST have its connecting chords, verticals, and diagonals in "members"!`
-        );
-      }
-      const visited = /* @__PURE__ */ new Set();
-      let components = 0;
-      for (const n of clean.cleanNodes) {
-        if (visited.has(n.id)) continue;
-        components += 1;
-        const q = [n.id];
-        visited.add(n.id);
-        while (q.length > 0) {
-          const cur = q.shift();
-          for (const nb of adj.get(cur) || []) {
-            if (!visited.has(nb)) {
-              visited.add(nb);
-              q.push(nb);
-            }
-          }
-        }
-      }
-      if (components > 1 && clean.cleanNodes.length >= 3) {
-        issues.push(
-          `The structure is split into ${components} disconnected subgraphs. Check if horizontal connecting tie bars between towers/bays were omitted!`
-        );
-      }
-      const xs = clean.cleanNodes.map((n) => n.x);
-      const ys = clean.cleanNodes.map((n) => n.y);
-      const spanX = xs.length ? Math.max(1, Math.max(...xs) - Math.min(...xs)) : 1;
-      const maxY = ys.length ? Math.max(...ys) : 0;
-      const spanY = ys.length ? Math.max(1, Math.max(...ys) - Math.min(...ys)) : 1;
-      if (spanY > 15 * spanX && maxY >= 100) {
-        issues.push(
-          `Unrealistic Y scale (maxY=${maxY}m vs width=${spanX}m). You likely misread "N@Lm" bay notation (e.g. "2@2m"=4m, "3@2m"=6m, "7@2m"=14m) as "202m", "302m", "702m". Recompute EVERY node y-coordinate in true meters!`
-        );
-      }
-      const stype = String(clean.rawParsed.structureType || "");
-      const underConnectedTruss = stype === "truss" && clean.cleanNodes.length >= 6 && clean.cleanMembers.length < Math.round(clean.cleanNodes.length * 1.35);
-      if (underConnectedTruss) {
-        issues.push(
-          `Critically incomplete truss extraction (${clean.cleanMembers.length} bars for ${clean.cleanNodes.length} nodes). A complete 2D truss needs roughly 2*nodes - 3 bars (~${2 * clean.cleanNodes.length - 3} bars). Do NOT stop early \u2014 trace EVERY bay bottom-to-top across ALL towers and output ALL chords, verticals, horizontals, and single diagonals!`
-        );
-      }
-      const unbracedQuads = [];
-      const xBracedQuads = [];
-      if (stype === "truss" && clean.cleanNodes.length >= 4) {
-        const seenQuads = /* @__PURE__ */ new Set();
-        const ids = clean.cleanNodes.map((n) => n.id);
-        for (const aId of ids) {
-          const aNbrs = Array.from(adj.get(aId) || []);
-          for (let i = 0; i < aNbrs.length; i++) {
-            for (let j = i + 1; j < aNbrs.length; j++) {
-              const bId = aNbrs[i];
-              const dId = aNbrs[j];
-              const hasDiagBD = Boolean(adj.get(bId)?.has(dId));
-              const bNbrs = adj.get(bId) || /* @__PURE__ */ new Set();
-              const dNbrs = adj.get(dId) || /* @__PURE__ */ new Set();
-              for (const cId of bNbrs) {
-                if (cId === aId || cId === dId || !dNbrs.has(cId)) continue;
-                const hasDiagAC = Boolean(adj.get(aId)?.has(cId));
-                if (hasDiagBD !== hasDiagAC) continue;
-                const quadKey = [aId, bId, cId, dId].sort().join("|");
-                if (seenQuads.has(quadKey)) continue;
-                seenQuads.add(quadKey);
-                const pts = [aId, bId, cId, dId].map((id) => nodeMap.get(id)).filter(Boolean);
-                if (pts.length !== 4) continue;
-                const qxs = pts.map((p) => p.x);
-                const qys = pts.map((p) => p.y);
-                const qw = Math.max(...qxs) - Math.min(...qxs);
-                const qh = Math.max(...qys) - Math.min(...qys);
-                if (qw > 0.25 && qh > 0.25 && qw <= Math.max(4.5, spanX * 0.56) && qh <= 2.8) {
-                  const quadLabel = `[${pts.map((p) => `${p.label}(${p.x},${p.y})`).join(" - ")}]`;
-                  if (!hasDiagBD && !hasDiagAC) {
-                    unbracedQuads.push(quadLabel);
-                  } else if (hasDiagBD && hasDiagAC) {
-                    const edgeDiag1 = clean.cleanMembers.find(
-                      (m) => m.startNodeId === aId && m.endNodeId === cId || m.startNodeId === cId && m.endNodeId === aId
-                    );
-                    const edgeDiag2 = clean.cleanMembers.find(
-                      (m) => m.startNodeId === bId && m.endNodeId === dId || m.startNodeId === dId && m.endNodeId === bId
-                    );
-                    const fmtDiag = (m) => {
-                      if (!m) return "";
-                      const s = nodeMap.get(m.startNodeId);
-                      const e = nodeMap.get(m.endNodeId);
-                      const slope = (e.x - s.x) * (e.y - s.y) < 0 ? "\\ (TL->BR)" : "/ (BL->TR)";
-                      return `${m.id}:${s.label}->${e.label} [${slope}]`;
-                    };
-                    xBracedQuads.push(`${quadLabel} has BOTH ${fmtDiag(edgeDiag1)} AND ${fmtDiag(edgeDiag2)}`);
-                  }
-                }
-              }
-            }
-          }
-        }
-        if (unbracedQuads.length > 0) {
-          issues.push(
-            `Found ${unbracedQuads.length} un-braced rectangular/trapezoidal truss bay(s) missing diagonal bracing: ${unbracedQuads.slice(0, 8).join("; ")}. Inspect the photo closely inside EACH of these bays and add its visible diagonal bar ("/" or "\\") to "members"!`
-          );
-        }
-      }
-      const collinearUnbraced = [];
-      if (stype === "truss" && clean.cleanNodes.length >= 4) {
-        for (const n of clean.cleanNodes) {
-          if (n.support !== "none") continue;
-          const nbrIds = Array.from(adj.get(n.id) || []);
-          if (nbrIds.length !== 2) continue;
-          const nb1 = nodeMap.get(nbrIds[0]);
-          const nb2 = nodeMap.get(nbrIds[1]);
-          if (!nb1 || !nb2) continue;
-          const dx1 = nb1.x - n.x;
-          const dy1 = nb1.y - n.y;
-          const dx2 = nb2.x - n.x;
-          const dy2 = nb2.y - n.y;
-          const l1 = Math.hypot(dx1, dy1) || 1;
-          const l2 = Math.hypot(dx2, dy2) || 1;
-          const cross = Math.abs((dx1 * dy2 - dy1 * dx2) / (l1 * l2));
-          if (cross < 0.08) {
-            collinearUnbraced.push(`${n.label}(${n.id} @ ${n.x},${n.y})`);
-          }
-        }
-        if (collinearUnbraced.length > 0) {
-          issues.push(
-            `Found ${collinearUnbraced.length} unsupported truss joint(s) connected ONLY by two collinear straight bars (causing kinematic collapse): ${collinearUnbraced.join(", ")}. Inspect the photo at each listed node's exact (x, y) level and add the missing horizontal floor beam and/or diagonal brace connecting that joint to the opposite chord!`
-          );
-        }
-      }
-      let solverValid = true;
-      let maxDeflMM = 0;
-      if (clean.cleanNodes.length >= 2 && clean.cleanMembers.length >= 1) {
-        try {
-          const sim = solveStructure(buildAuditModel(clean));
-          solverValid = sim.valid;
-          maxDeflMM = sim.extrema.maxDeflectionMM;
-          if (!sim.valid || stype === "truss" && maxDeflMM > 250) {
-            issues.push(
-              `Structural stiffness verification failed (${!sim.valid ? sim.error || "singular stiffness matrix" : `collapse deflection \u03B4=${maxDeflMM.toFixed(1)} mm`}). Re-check ALL missing diagonal braces, horizontal floor/tie bars at every y-level, and exact support symbols (pin triangle on ground vs roller circle)!`
-            );
-          }
-        } catch {
-        }
-      }
-      const crossingFloorBars = [];
-      if (stype === "truss") {
-        for (let i = 0; i < clean.cleanMembers.length; i++) {
-          const m1 = clean.cleanMembers[i];
-          const a1 = nodeMap.get(m1.startNodeId);
-          const a2 = nodeMap.get(m1.endNodeId);
-          if (!a1 || !a2) continue;
-          const isHoriz1 = Math.abs(a2.y - a1.y) < 0.08 && Math.abs(a2.x - a1.x) > 0.25;
-          const isDiag1 = Math.abs(a2.x - a1.x) > 0.15 && Math.abs(a2.y - a1.y) > 0.15;
-          if (!isHoriz1 && !isDiag1) continue;
-          for (let j = i + 1; j < clean.cleanMembers.length; j++) {
-            const m2 = clean.cleanMembers[j];
-            if (m1.startNodeId === m2.startNodeId || m1.startNodeId === m2.endNodeId || m1.endNodeId === m2.startNodeId || m1.endNodeId === m2.endNodeId) {
-              continue;
-            }
-            const b1 = nodeMap.get(m2.startNodeId);
-            const b2 = nodeMap.get(m2.endNodeId);
-            if (!b1 || !b2) continue;
-            const isHoriz2 = Math.abs(b2.y - b1.y) < 0.08 && Math.abs(b2.x - b1.x) > 0.25;
-            const isDiag2 = Math.abs(b2.x - b1.x) > 0.15 && Math.abs(b2.y - b1.y) > 0.15;
-            if (!(isDiag1 && isHoriz2 || isDiag2 && isHoriz1)) continue;
-            const dx1 = a2.x - a1.x;
-            const dy1 = a2.y - a1.y;
-            const dx2 = b2.x - b1.x;
-            const dy2 = b2.y - b1.y;
-            const det = dx1 * dy2 - dy1 * dx2;
-            if (Math.abs(det) < 1e-6) continue;
-            const t = ((b1.x - a1.x) * dy2 - (b1.y - a1.y) * dx2) / det;
-            const u = ((b1.x - a1.x) * dy1 - (b1.y - a1.y) * dx1) / det;
-            if (t > 0.05 && t < 0.95 && u > 0.05 && u < 0.95) {
-              const diag = isDiag1 ? `${m1.id}(${a1.label}[${a1.x},${a1.y}]->${a2.label}[${a2.x},${a2.y}])` : `${m2.id}(${b1.label}[${b1.x},${b1.y}]->${b2.label}[${b2.x},${b2.y}])`;
-              const horiz = isHoriz1 ? `${m1.id}(${a1.label}->${a2.label} @ y=${a1.y})` : `${m2.id}(${b1.label}->${b2.label} @ y=${b1.y})`;
-              crossingFloorBars.push(`${diag} crosses horizontal floor bar ${horiz}`);
-            }
-          }
-        }
-        if (crossingFloorBars.length > 0) {
-          issues.push(
-            `Found ${crossingFloorBars.length} multi-story diagonal(s) crossing THROUGH an intermediate horizontal floor bar instead of connecting adjacent 1-story floor levels: ${crossingFloorBars.slice(0, 6).join("; ")}. Split/reconnect EVERY bay diagonal cleanly to connect adjacent floor levels (e.g. y_k to y_{k+1}) without jumping over floor bars!`
-          );
-        }
-      }
-      const horizontalSummary = clean.cleanMembers.map((m) => {
-        const n1 = nodeMap.get(m.startNodeId);
-        const n2 = nodeMap.get(m.endNodeId);
-        if (!n1 || !n2) return null;
-        if (Math.abs(n2.y - n1.y) > 0.08 || Math.abs(n2.x - n1.x) < 0.25) return null;
-        const left = n1.x <= n2.x ? n1 : n2;
-        const right = n1.x <= n2.x ? n2 : n1;
-        return {
-          y: left.y,
-          x: left.x,
-          text: `y=${left.y}: ${left.label}(${left.x})-${right.label}(${right.x}) [width=${(right.x - left.x).toFixed(2)}m]`
-        };
-      }).filter((h) => h !== null).sort((a, b) => a.y - b.y || a.x - b.x).map((h) => h.text);
-      const diagSummary = clean.cleanMembers.map((m) => {
-        const n1 = nodeMap.get(m.startNodeId);
-        const n2 = nodeMap.get(m.endNodeId);
-        if (!n1 || !n2) return null;
-        const dx = n2.x - n1.x;
-        const dy = n2.y - n1.y;
-        if (Math.abs(dx) <= 0.15 || Math.abs(dy) <= 0.15) return null;
-        const left = n1.x <= n2.x ? n1 : n2;
-        const right = n1.x <= n2.x ? n2 : n1;
-        const slope = (right.x - left.x) * (right.y - left.y) < 0 ? "\\ BLUE (TL->BR)" : "/ ORANGE (BL->TR)";
-        return {
-          minY: Math.min(n1.y, n2.y),
-          midX: (n1.x + n2.x) / 2,
-          text: `${m.id} (${left.label}[${left.x},${left.y}]->${right.label}[${right.x},${right.y}]): ${slope}`
-        };
-      }).filter((d) => d !== null).sort((a, b) => a.midX - b.midX || a.minY - b.minY).map((d) => d.text);
-      const totalExtractedLoads = clean.cleanNodalLoads.length + clean.cleanPointLoads.length + clean.cleanDistLoads.length + clean.cleanMomentLoads.length;
-      const descText = `${String(clean.rawParsed.title || "")} ${String(clean.rawParsed.extractedProblemText || "")}`.toLowerCase();
-      let consistencyPenalty = 0;
-      if (/(merata|terdistribusi|kN\/m|kn\/m|udl)/i.test(descText) && clean.cleanDistLoads.length === 0) {
-        consistencyPenalty += 180;
-        issues.push(
-          `CONSISTENCY ERROR: Problem text/title mentions a distributed load ("merata" / "kN/m"), but "distributedLoads" is EMPTY []. Inspect Image 1 (e.g. overhang/cantilever or beam) and populate "distributedLoads" immediately!`
-        );
-      }
-      if (/(segitiga|triangular|trapesium|linearly varying)/i.test(descText) && clean.cleanDistLoads.length > 0 && clean.cleanDistLoads.every((d) => Math.abs((Number(d.startMag) || 0) - (Number(d.endMag) || 0)) < 0.05)) {
-        consistencyPenalty += 140;
-        issues.push(
-          `CONSISTENCY ERROR: Problem describes a triangular/trapezoidal distributed load, but startMag equals endMag! Set exact varying startMag -> endMag (e.g. 0 -> q or q -> 0).`
-        );
-      }
-      if (/(momen|kn[·.\s*]?m\b)/i.test(descText) && clean.cleanMomentLoads.length === 0 && clean.cleanNodalLoads.every((l) => Math.abs(l.mz) <= 1e-4)) {
-        consistencyPenalty += 180;
-        issues.push(
-          `CONSISTENCY ERROR: Problem text/title mentions a concentrated moment ("momen" / "kN\xB7m"), but "momentLoads" is EMPTY [] and all nodal mz=0! Extract the curved moment arrow into "momentLoads" (memberId, positionRatio, magnitude negative for CW, positive for CCW)!`
-        );
-      }
-      if (/(jepit|kantilever|cantilever)/i.test(descText) && clean.cleanNodes.every((n) => n.support !== "fixed")) {
-        consistencyPenalty += 140;
-        issues.push(
-          `CONSISTENCY ERROR: Problem mentions fixed/cantilever ("jepit"), but NO node has support="fixed"!`
-        );
-      }
-      if (/(angin|horizontal|mendatar|ke kanan|ke kiri)/i.test(descText) && clean.cleanNodalLoads.every((l) => Math.abs(l.fx) <= 1e-4) && clean.cleanPointLoads.every((l) => l.direction !== "left" && l.direction !== "right" && l.direction !== "angled") && clean.cleanDistLoads.every((l) => l.direction !== "left" && l.direction !== "right" && l.direction !== "local_perp")) {
-        consistencyPenalty += 140;
-        issues.push(
-          `CONSISTENCY ERROR: Problem describes horizontal/lateral loading ("horizontal"/"angin"/"ke kanan"/"ke kiri"), but no load has horizontal Fx or direction "left"/"right"!`
-        );
-      }
-      if (/(ke atas|mengangkat|upward)/i.test(descText) && clean.cleanNodalLoads.every((l) => l.fy <= 1e-4) && clean.cleanPointLoads.every((l) => l.direction !== "up" && Number(l.angleDeg) !== -90) && clean.cleanDistLoads.every((l) => l.direction !== "up")) {
-        consistencyPenalty += 140;
-        issues.push(
-          `CONSISTENCY ERROR: Problem describes an upward load ("ke atas"), but no load has upward fy>0 or direction="up" / angleDeg=-90!`
-        );
-      }
-      if (/(miring|sudut|\b\d{1,2}\s*°)/i.test(descText) && clean.cleanNodalLoads.every((l) => Math.abs(l.fx) <= 1e-4) && clean.cleanPointLoads.every((l) => l.direction !== "angled" && (Math.abs(Math.abs(Number(l.angleDeg)) - 90) < 1 || Number(l.angleDeg) === 0 || Number(l.angleDeg) === 180))) {
-        consistencyPenalty += 130;
-        issues.push(
-          `CONSISTENCY ERROR: Problem mentions an angled/inclined force ("miring"/"sudut"/degrees), yet ALL forces are purely vertical/horizontal! Extract exact angled vector (direction="angled" + angleDeg or both fx and fy components).`
-        );
-      }
-      if (clean.cleanPointLoads.length > 0) {
-        const missingJointLoads = clean.cleanNodes.filter((n) => {
-          if (n.support !== "none") return false;
-          const lbl = n.label.trim().toLowerCase();
-          if (lbl.length !== 1 || !/^[a-z]$/.test(lbl)) return false;
-          const mentionsJointLoad = new RegExp(`(?:titik|simpul|joint|di|pada)\\s+${lbl}\\b[^.;\\n]{0,40}\\bkn\\b`, "i").test(descText);
-          if (!mentionsJointLoad) return false;
-          return !clean.cleanNodalLoads.some((nl) => nl.nodeId === n.id);
-        });
-        if (missingJointLoads.length > 0) {
-          consistencyPenalty += 140;
-          issues.push(
-            `CONSISTENCY ERROR: Problem text states a concentrated force acting directly at joint(s) ${missingJointLoads.map((n) => `${n.label}(${n.id})`).join(", ")}, but nodalLoads has no load there while pointLoads is non-empty. Move any joint-aligned force into nodalLoads!`
-          );
-        }
-      }
-      const supportNodes = clean.cleanNodes.filter((n) => n.support !== "none");
-      if (stype !== "truss" && supportNodes.length >= 2 && supportNodes.every((n) => Math.abs(n.y) < 0.05) && /\bkolom\b[^.\n]{0,40}\b(\d+(?:[.,]\d+)?)\s*m\b/i.test(descText)) {
-        const colHeights = [...descText.matchAll(/\bkolom\b[^.\n]{0,40}\b(\d+(?:[.,]\d+)?)\s*m\b/gi)].map((m) => Number(m[1].replace(",", "."))).filter((v) => Number.isFinite(v) && v > 0);
-        if (colHeights.some((ch) => Math.abs(ch - maxY) > 0.5)) {
-          consistencyPenalty += 120;
-          issues.push(
-            `CONSISTENCY ERROR: Text mentions a column height (${colHeights.join("m, ")}m) different from frame elevation maxY=${maxY}m, yet ALL supports are placed at y=0! Check if one support rests at a higher elevation (e.g. y = ${maxY} - ${colHeights[0]}).`
-          );
-        }
-      }
-      const score = (solverValid && maxDeflMM <= 250 ? 1e3 : 0) + (totalExtractedLoads > 0 ? 120 : -300) - consistencyPenalty + (isolated.length === 0 ? 150 : -isolated.length * 35) + (components <= 1 ? 120 : -components * 50) - (underConnectedTruss ? 450 : 0) - unbracedQuads.length * 40 - collinearUnbraced.length * 40 - crossingFloorBars.length * 50;
-      return {
-        issues,
-        xBracedQuads,
-        diagSummary,
-        horizontalSummary,
-        isolatedCount: isolated.length,
-        components,
-        unbracedCount: unbracedQuads.length,
-        collinearCount: collinearUnbraced.length,
-        xBracedCount: xBracedQuads.length,
-        solverValid,
-        maxDeflMM,
-        score
-      };
-    };
     const buildWireframePreviewPart = (clean) => {
       const nodeMap = new Map(clean.cleanNodes.map((n) => [n.id, n]));
       const memberMap = new Map(clean.cleanMembers.map((m) => [m.id, m]));

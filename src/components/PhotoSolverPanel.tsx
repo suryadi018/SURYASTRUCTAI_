@@ -10,6 +10,9 @@ import {
   FileText,
   Loader2,
   RefreshCw,
+  Send,
+  Bot,
+  RotateCcw,
 } from 'lucide-react';
 import type {
   DistributedLoad,
@@ -141,7 +144,15 @@ export function PhotoSolverPanel({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
 
+  const [correctionInput, setCorrectionInput] = useState('');
+  const [isCorrecting, setIsCorrecting] = useState(false);
+  const [correctionError, setCorrectionError] = useState<string | null>(null);
+  const [correctionMessages, setCorrectionMessages] = useState<
+    Array<{ id: string; role: 'user' | 'assistant'; text: string }>
+  >([]);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const correctionInputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
@@ -163,6 +174,8 @@ export function PhotoSolverPanel({
     setServerAuditWarnings([]);
     setAutoDescription('');
     setAiClassifiedBadge(false);
+    setCorrectionMessages([]);
+    setCorrectionError(null);
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = reader.result as string;
@@ -371,129 +384,217 @@ export function PhotoSolverPanel({
         }
       }
 
-      if (data.clarificationNeeded) {
-        setClarification(String(data.clarificationNeeded));
-      }
-      if (Array.isArray(data.auditWarnings)) {
-        setServerAuditWarnings(
-          data.auditWarnings.map((w: unknown) => String(w)).filter(Boolean)
-        );
-      }
-
-      const nodes: StructuralNode[] = (data.nodes || []).map((n: StructuralNode) => ({
-        id: n.id,
-        label: n.label,
-        x: Number(n.x) || 0,
-        y: Number(n.y) || 0,
-        support: (['none', 'pin', 'roller', 'roller_x', 'fixed'].includes(n.support)
-          ? n.support
-          : 'none') as SupportType,
-      }));
-
-      const members: StructuralMember[] = (data.members || []).map((m: StructuralMember) => ({
-        id: m.id,
-        label: m.label,
-        startNodeId: m.startNodeId,
-        endNodeId: m.endNodeId,
-        E: Number(m.E) || 200,
-        A: Number(m.A) || 53.8,
-        I: Number(m.I) || 8356,
-        h: Number(m.h) || 300,
-        memberType: (['beam', 'column', 'truss'].includes(m.memberType)
-          ? m.memberType
-          : 'beam') as StructuralMember['memberType'],
-      }));
-
-      const loads: StructuralLoad[] = [
-        ...(data.pointLoads || []).map((p: Record<string, unknown>, i: number) => ({
-          id: String(p.id || `pl_${i + 1}`),
-          type: 'point' as const,
-          memberId: String(p.memberId),
-          positionRatio: Number(p.positionRatio ?? 0.5),
-          magnitude: Number(p.magnitude ?? 0),
-          angleDeg: Number(p.angleDeg ?? 90),
-          direction: (['down', 'up', 'left', 'right', 'angled'].includes(String(p.direction || ''))
-            ? String(p.direction)
-            : undefined) as PointLoad['direction'],
-          label: String(p.label || `P = ${p.magnitude} kN`),
-        })),
-        ...(data.distributedLoads || []).map((d: Record<string, unknown>, i: number) => ({
-          id: String(d.id || `dl_${i + 1}`),
-          type: 'distributed' as const,
-          memberId: String(d.memberId),
-          startRatio: Number(d.startRatio ?? 0),
-          endRatio: Number(d.endRatio ?? 1),
-          startMag: Number(d.startMag ?? 0),
-          endMag: Number(d.endMag ?? d.startMag ?? 0),
-          direction: (['down', 'up', 'left', 'right', 'local_perp'].includes(String(d.direction || ''))
-            ? String(d.direction)
-            : 'down') as DistributedLoad['direction'],
-          label: String(d.label || `q = ${d.startMag} kN/m`),
-        })),
-        ...(data.momentLoads || []).map((m: Record<string, unknown>, i: number) => ({
-          id: String(m.id || `ml_${i + 1}`),
-          type: 'moment' as const,
-          memberId: String(m.memberId),
-          positionRatio: Number(m.positionRatio ?? 0.5),
-          magnitude: Number(m.magnitude ?? 0),
-          label: String(m.label || `M = ${m.magnitude} kNm`),
-        })),
-        ...(data.nodalLoads || []).map((nl: Record<string, unknown>, i: number) => ({
-          id: String(nl.id || `nl_${i + 1}`),
-          type: 'nodal' as const,
-          nodeId: String(nl.nodeId),
-          fx: Number(nl.fx ?? 0),
-          fy: Number(nl.fy ?? 0),
-          mz: Number(nl.mz ?? 0),
-          label: String(nl.label || 'Beban Simpul'),
-        })),
-      ];
-
-      const normalizedType: StructuralModel['structureType'] = VALID_STRUCTURE_TYPES.includes(
-        data.structureType
-      )
-        ? data.structureType
-        : model.structureType;
-
-      const extractedText =
-        (typeof data.extractedProblemText === 'string' && data.extractedProblemText.trim()) ||
-        activeText ||
-        '';
-
-      setAutoDescription(extractedText);
-
-      if (nodes.length >= 2 && members.length >= 1) {
-        onModelChange({
-          ...model,
-          id: `ai_${Date.now()}`,
-          title: (typeof data.title === 'string' && data.title.trim()) || model.title,
-          structureType: normalizedType,
-          materialName:
-            (typeof data.materialName === 'string' && data.materialName.trim()) ||
-            model.materialName,
-          problemText: extractedText || model.problemText,
-          assumptions:
-            Array.isArray(data.assumptions) && data.assumptions.length > 0
-              ? data.assumptions
-              : model.assumptions,
-          nodes,
-          members,
-          loads,
-          clarificationNeeded: data.clarificationNeeded || undefined,
-          sourceImageDataUrl: activeImage || undefined,
-        });
-        setAiClassifiedBadge(true);
-      } else {
-        setClarification(
-          data.clarificationNeeded ||
-            'Foto soal belum menampilkan simpul dan bentang secara lengkap. Pastikan angka dimensi dan tumpuan terlihat jelas.'
-        );
-      }
+      applyApiPayloadToModel(data, activeImage || undefined, activeText);
     } catch (err: unknown) {
       setAiError(err instanceof Error ? err.message : 'Terjadi kesalahan saat membaca soal.');
     } finally {
       setIsRecognizing(false);
       setRecognitionHint(null);
+    }
+  };
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const applyApiPayloadToModel = (data: any, sourceImage?: string, fallbackText = ''): boolean => {
+    if (data.clarificationNeeded) {
+      setClarification(String(data.clarificationNeeded));
+    } else {
+      setClarification(null);
+    }
+    if (Array.isArray(data.auditWarnings)) {
+      setServerAuditWarnings(
+        data.auditWarnings.map((w: unknown) => String(w)).filter(Boolean)
+      );
+    } else {
+      setServerAuditWarnings([]);
+    }
+
+    const nodes: StructuralNode[] = (data.nodes || []).map((n: StructuralNode) => ({
+      id: n.id,
+      label: n.label,
+      x: Number(n.x) || 0,
+      y: Number(n.y) || 0,
+      support: (['none', 'pin', 'roller', 'roller_x', 'fixed'].includes(n.support)
+        ? n.support
+        : 'none') as SupportType,
+    }));
+
+    const members: StructuralMember[] = (data.members || []).map((m: StructuralMember) => ({
+      id: m.id,
+      label: m.label,
+      startNodeId: m.startNodeId,
+      endNodeId: m.endNodeId,
+      E: Number(m.E) || 200,
+      A: Number(m.A) || 53.8,
+      I: Number(m.I) || 8356,
+      h: Number(m.h) || 300,
+      memberType: (['beam', 'column', 'truss'].includes(m.memberType)
+        ? m.memberType
+        : 'beam') as StructuralMember['memberType'],
+    }));
+
+    const loads: StructuralLoad[] = [
+      ...(data.pointLoads || []).map((p: Record<string, unknown>, i: number) => ({
+        id: String(p.id || `pl_${i + 1}`),
+        type: 'point' as const,
+        memberId: String(p.memberId),
+        positionRatio: Number(p.positionRatio ?? 0.5),
+        magnitude: Number(p.magnitude ?? 0),
+        angleDeg: Number(p.angleDeg ?? 90),
+        direction: (['down', 'up', 'left', 'right', 'angled'].includes(String(p.direction || ''))
+          ? String(p.direction)
+          : undefined) as PointLoad['direction'],
+        label: String(p.label || `P = ${p.magnitude} kN`),
+      })),
+      ...(data.distributedLoads || []).map((d: Record<string, unknown>, i: number) => ({
+        id: String(d.id || `dl_${i + 1}`),
+        type: 'distributed' as const,
+        memberId: String(d.memberId),
+        startRatio: Number(d.startRatio ?? 0),
+        endRatio: Number(d.endRatio ?? 1),
+        startMag: Number(d.startMag ?? 0),
+        endMag: Number(d.endMag ?? d.startMag ?? 0),
+        direction: (['down', 'up', 'left', 'right', 'local_perp'].includes(String(d.direction || ''))
+          ? String(d.direction)
+          : 'down') as DistributedLoad['direction'],
+        label: String(d.label || `q = ${d.startMag} kN/m`),
+      })),
+      ...(data.momentLoads || []).map((m: Record<string, unknown>, i: number) => ({
+        id: String(m.id || `ml_${i + 1}`),
+        type: 'moment' as const,
+        memberId: String(m.memberId),
+        positionRatio: Number(m.positionRatio ?? 0.5),
+        magnitude: Number(m.magnitude ?? 0),
+        label: String(m.label || `M = ${m.magnitude} kNm`),
+      })),
+      ...(data.nodalLoads || []).map((nl: Record<string, unknown>, i: number) => ({
+        id: String(nl.id || `nl_${i + 1}`),
+        type: 'nodal' as const,
+        nodeId: String(nl.nodeId),
+        fx: Number(nl.fx ?? 0),
+        fy: Number(nl.fy ?? 0),
+        mz: Number(nl.mz ?? 0),
+        label: String(nl.label || 'Beban Simpul'),
+      })),
+    ];
+
+    const normalizedType: StructuralModel['structureType'] = VALID_STRUCTURE_TYPES.includes(
+      data.structureType
+    )
+      ? data.structureType
+      : model.structureType;
+
+    const extractedText =
+      (typeof data.extractedProblemText === 'string' && data.extractedProblemText.trim()) ||
+      fallbackText ||
+      '';
+
+    if (extractedText) {
+      setAutoDescription(extractedText);
+    }
+
+    if (nodes.length >= 2 && members.length >= 1) {
+      onModelChange({
+        ...model,
+        id: `ai_${Date.now()}`,
+        title: (typeof data.title === 'string' && data.title.trim()) || model.title,
+        structureType: normalizedType,
+        materialName:
+          (typeof data.materialName === 'string' && data.materialName.trim()) ||
+          model.materialName,
+        problemText: extractedText || model.problemText,
+        assumptions:
+          Array.isArray(data.assumptions) && data.assumptions.length > 0
+            ? data.assumptions
+            : model.assumptions,
+        nodes,
+        members,
+        loads,
+        clarificationNeeded: data.clarificationNeeded || undefined,
+        sourceImageDataUrl: sourceImage,
+      });
+      setAiClassifiedBadge(true);
+      return true;
+    }
+
+    setClarification(
+      data.clarificationNeeded ||
+        'Foto soal belum menampilkan simpul dan bentang secara lengkap. Pastikan angka dimensi dan tumpuan terlihat jelas.'
+    );
+    return false;
+  };
+
+  const handleCorrectWithAi = async (customText?: string) => {
+    const prompt = (customText ?? correctionInput).trim();
+    if (!prompt || isCorrecting || isRecognizing) return;
+    if (model.nodes.length < 2 || model.members.length < 1) {
+      setCorrectionError('Unggah foto soal atau muat model struktur terlebih dahulu sebelum mengoreksi.');
+      return;
+    }
+
+    const userMsg = { id: `u_${Date.now()}`, role: 'user' as const, text: prompt };
+    const nextHistory = [...correctionMessages, userMsg];
+    setCorrectionMessages(nextHistory);
+    setCorrectionInput('');
+    setCorrectionError(null);
+    setIsCorrecting(true);
+
+    try {
+      const res = await fetch('/api/ai/correct', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          feedback: prompt,
+          currentModel: {
+            title: model.title,
+            structureType: model.structureType,
+            materialName: model.materialName,
+            problemText: displayedDescription || model.problemText,
+            assumptions: model.assumptions,
+            nodes: model.nodes,
+            members: model.members,
+            loads: model.loads,
+          },
+          imageBase64: uploadedPreview || undefined,
+          mimeType: uploadedPreview ? uploadedMime : undefined,
+          history: correctionMessages.slice(-4).map((m) => ({ role: m.role, text: m.text })),
+        }),
+      });
+      const rawText = await res.text();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let data: any;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        throw new Error(rawText.trim() || `Server mengembalikan respons tidak valid (${res.status}).`);
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data?.error === 'string'
+            ? data.error
+            : 'Gagal memproses koreksi model di server AI.'
+        );
+      }
+
+      const applied = applyApiPayloadToModel(
+        data,
+        uploadedPreview || model.sourceImageDataUrl,
+        displayedDescription || model.problemText
+      );
+      const summary =
+        (typeof data.correctionSummary === 'string' && data.correctionSummary.trim()) ||
+        (applied
+          ? 'Model struktur telah diperbarui sesuai koreksi Anda.'
+          : 'Koreksi diterima, silakan periksa kembali detail simpul dan batang.');
+      setCorrectionMessages((prev) => [
+        ...prev,
+        { id: `a_${Date.now()}`, role: 'assistant', text: summary },
+      ]);
+    } catch (err: unknown) {
+      setCorrectionError(
+        err instanceof Error ? err.message : 'Terjadi kesalahan saat mengoreksi model.'
+      );
+    } finally {
+      setIsCorrecting(false);
     }
   };
 
@@ -726,6 +827,8 @@ export function PhotoSolverPanel({
                       setClarification(null);
                       setServerAuditWarnings([]);
                       setAiError(null);
+                      setCorrectionMessages([]);
+                      setCorrectionError(null);
                     }}
                     className="inline-flex items-center gap-1.5 text-xs text-rose-500 hover:text-rose-400 font-medium"
                   >
@@ -861,6 +964,8 @@ export function PhotoSolverPanel({
                       setClarification(null);
                       setServerAuditWarnings([]);
                       setAiError(null);
+                      setCorrectionMessages([]);
+                      setCorrectionError(null);
                     }}
                     className={`px-2.5 py-1 text-xs rounded-md border transition-colors text-left ${
                       model.id === preset.id && !uploadedPreview
@@ -1578,6 +1683,151 @@ export function PhotoSolverPanel({
           </div>
         </div>
       </div>
+
+      {/* 03. AI Photo Correction Assistant (right below Photo Reader & Reconstruction) */}
+      <section className="rounded-xl border border-cyan-500/30 bg-white dark:bg-[#0C1322] p-5 space-y-4 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-lg bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center shrink-0">
+              <Bot className="w-5 h-5 text-cyan-500" />
+            </div>
+            <div>
+              <h2 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100">
+                03. Asisten AI Koreksi Pembacaan Soal
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
+                Ada hasil pembacaan yang keliru (misal di soal tumpuannya <strong>jepit</strong> tapi terbaca <strong>sendi</strong>, panjang bentang kurang tepat, atau beban terlewat)? Beritahu AI di bawah agar model &amp; diagram langsung diperbaiki.
+              </p>
+            </div>
+          </div>
+
+          {correctionMessages.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setCorrectionMessages([]);
+                setCorrectionError(null);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Bersihkan Riwayat
+            </button>
+          )}
+        </div>
+
+        {/* Quick correction suggestions */}
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            Contoh perintah cepat:
+          </span>
+          {[
+            'Tumpuan di titik A seharusnya jepit (fixed), bukan sendi',
+            'Tumpuan di titik B seharusnya rol, bukan jepit',
+            'Tambahkan beban merata q = 10 kN/m ke bawah di batang AB',
+          ].map((sample) => (
+            <button
+              key={sample}
+              type="button"
+              disabled={isCorrecting || isRecognizing}
+              onClick={() => {
+                setCorrectionInput(sample);
+                correctionInputRef.current?.focus();
+              }}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#080D18] text-[11px] text-slate-700 dark:text-slate-300 hover:border-cyan-500/60 hover:text-cyan-600 dark:hover:text-cyan-300 transition-colors text-left"
+            >
+              {sample}
+            </button>
+          ))}
+        </div>
+
+        {/* Assistant dialogue history */}
+        {correctionMessages.length > 0 && (
+          <div className="max-h-56 overflow-y-auto space-y-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#070B14] p-3.5">
+            {correctionMessages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+              >
+                <div
+                  className={`max-w-[85%] rounded-lg px-3.5 py-2.5 text-xs leading-relaxed ${
+                    msg.role === 'user'
+                      ? 'bg-cyan-500/15 border border-cyan-500/35 text-slate-900 dark:text-cyan-100'
+                      : 'bg-white dark:bg-[#0C1322] border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  <p className="font-semibold text-[10px] uppercase tracking-wider mb-1 text-slate-500 dark:text-slate-400">
+                    {msg.role === 'user' ? 'Koreksi Anda' : 'Asisten AI Photo'}
+                  </p>
+                  <p>{msg.text}</p>
+                </div>
+              </div>
+            ))}
+            {isCorrecting && (
+              <div className="flex justify-start">
+                <div className="rounded-lg px-3.5 py-2.5 text-xs bg-white dark:bg-[#0C1322] border border-cyan-500/35 text-cyan-600 dark:text-cyan-300 inline-flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Memperbarui model struktur &amp; mengecek kestabilan...</span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {correctionError && (
+          <div className="p-3 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs text-rose-600 dark:text-rose-300 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{correctionError}</span>
+          </div>
+        )}
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleCorrectWithAi();
+          }}
+          className="flex flex-col sm:flex-row gap-2.5"
+        >
+          <input
+            ref={correctionInputRef}
+            type="text"
+            value={correctionInput}
+            onChange={(e) => setCorrectionInput(e.target.value)}
+            disabled={isCorrecting || isRecognizing}
+            placeholder="Ketik kesalahan pembacaan (contoh: Tumpuan A harusnya jepit bukan sendi, atau panjang AB 6 m)..."
+            className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#070B14] px-3.5 py-2.5 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-500 disabled:opacity-60"
+          />
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="submit"
+              disabled={isCorrecting || isRecognizing || !correctionInput.trim()}
+              className="btn-sheen flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap"
+            >
+              {isCorrecting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Memperbaiki...</span>
+                </>
+              ) : (
+                <>
+                  <Send className="w-4 h-4" />
+                  <span>Perbaiki Model</span>
+                </>
+              )}
+            </button>
+            {correctionMessages.some((m) => m.role === 'assistant') && (
+              <button
+                type="button"
+                onClick={onSolve}
+                disabled={isCorrecting || isRecognizing || model.nodes.length < 2 || model.members.length < 1}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap"
+              >
+                <Play className="w-4 h-4" />
+                <span>Lihat Diagram</span>
+              </button>
+            )}
+          </div>
+        </form>
+      </section>
     </div>
   );
 }

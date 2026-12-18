@@ -473,84 +473,6 @@ export function handleHealth(_req: ApiRequest, res: ApiResponse): void {
   sendJson(res, 200, { ok: true, hasGeminiKey: keys.length > 0, keyPoolSize: keys.length });
 }
 
-export async function handleAiRecognize(req: ApiRequest, res: ApiResponse): Promise<void> {
-  if (req.method === 'OPTIONS') {
-    sendJson(res, 204, {});
-    return;
-  }
-  if (req.method && req.method !== 'POST') {
-    sendJson(res, 405, { error: 'Method not allowed' });
-    return;
-  }
-
-  const reqStartMs = Date.now();
-  const isVercelServerless = Boolean(process.env.VERCEL);
-
-  try {
-    const { imageBase64, mimeType, problemText, bypassCache } = await readJsonBody<{
-      imageBase64?: string;
-      mimeType?: string;
-      problemText?: string;
-      bypassCache?: boolean;
-    }>(req);
-
-    if (!imageBase64 && (!problemText || !problemText.trim())) {
-      sendJson(res, 400, { error: 'Unggah gambar/PDF soal atau isi deskripsi soal terlebih dahulu.' });
-      return;
-    }
-
-    const cleanedBase64 =
-      imageBase64 && mimeType
-        ? imageBase64.includes(',')
-          ? imageBase64.split(',')[1]
-          : imageBase64
-        : '';
-    const cacheKey = createHash('sha256')
-      .update(`${mimeType || ''}|${problemText || ''}|${cleanedBase64}`)
-      .digest('hex');
-
-    if (!bypassCache) {
-      const cached = getCachedRecognize(cacheKey);
-      if (cached) {
-        sendJson(res, 200, cached);
-        return;
-      }
-      const existingFlight = inFlightRecognize.get(cacheKey);
-      if (existingFlight) {
-        const sharedResult = await existingFlight;
-        sendJson(res, 200, sharedResult);
-        return;
-      }
-    }
-
-    const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
-    if (cleanedBase64 && mimeType) {
-      parts.push({
-        inlineData: {
-          mimeType,
-          data: cleanedBase64,
-        },
-      });
-    }
-
-    const hasImage = Boolean(cleanedBase64 && mimeType);
-    const instruction = `Senior Structural Engineer OCR: extract the exact 2D structural model (${hasImage ? 'image/PDF' : 'text'}).
-RULES:
-1. NEVER invent numbers/loads/supports. If missing/blurry, set isReadable=false & explain in clarificationNeeded.
-2. "extractedProblemText": fluent Indonesian problem statement detailing nodes, dimensions (m), supports, and every load/moment.
-3. Auto-fill "title" (concise Indonesian) & "structureType" strictly one of: "beam", "cantilever", "overhang", "continuous_beam", "frame", "truss".
-4. BAY NOTATION "N@Lm": "2@2m"=4m, "3@2m"=6m, "7@2m"=14m ("@" often looks like "0": NEVER output 202m/302m/702m; cross-check vertical stacks against horizontal widths). Trace bottom horizontal dimension extension lines left-to-right (center symmetric V-legs around support X if dimensioned to centerline).
-5. NODES & SUPPORT ELEVATIONS: Extract EVERY geometric joint (including unlabeled tower floor intersections! Ensure every bay has all 4 corners). Derive Y from vertical dimension chains: NEVER force all supports to y=0 (e.g., if left slopes to y=8 and right column drops "4m" to roller F, F=(16,4)). Strictly unique IDs ("nA","nT1","nT2","nSup1") & short labels.
-6. COMPLETE MEMBERS & CANONICAL ORIENTATION: Output EVERY bar in the diagram (NEVER only the subset asked in part b!). Orient beams/inclined left->right (start.x < end.x) and columns bottom->top (start.y < end.y). Include all chords, horizontals, inter-tower ties, and exact single ("/" or "\\") or X-bracing per bay. Zero degree-0 isolated nodes. Omit optional E/A/I/h unless non-standard.
-7. SUPPORTS: "none", "pin" (triangle directly on ground/hatch), "roller"/"roller_x" (circle/wheels on hatch), "fixed". Double-check when fx!=0.
-8. LOADS (NEVER emit 0-magnitude loads or phantom support loads):
-   - "nodalLoads": Any force arrow pointing directly ON a node or aligned with a span-divider dimension line goes here (NOT mid-span pointLoads). Include top, underside, & lateral arrows + joint moments mz (-CW, +CCW).
-   - "pointLoads": ONLY arrows strictly between two nodes (0<positionRatio<1 along start->end). POSITIVE magnitude + direction ("right" 0°, "down" 90°, "left" 180°, "up" -90°, "angled"). NEVER flip ↑ and ↓!
-   - "momentLoads": ANY curved kN·m arc on a member; positionRatio 0..1; magnitude NEGATIVE=clockwise, POSITIVE=CCW.
-   - "distributedLoads": UDL/triangular/trapezoidal banks; startRatio..endRatio (0..1), POSITIVE startMag & endMag (kN/m), direction: "down" (vertical ↓ on horiz/sloped beam), "up" (↑), "left" (← lateral on column), "right" (→ lateral), or "local_perp".
-   - Set memberType="truss" for unloaded axial bars; "beam" or "column" for loaded/flexural/cantilever members.
-9. Provide default steel assumptions in Indonesian in "assumptions".`;
-
     const recognitionSchema = {
       type: SchemaType.OBJECT,
       properties: {
@@ -1670,6 +1592,84 @@ RULES:
       };
     };
 
+export async function handleAiRecognize(req: ApiRequest, res: ApiResponse): Promise<void> {
+  if (req.method === 'OPTIONS') {
+    sendJson(res, 204, {});
+    return;
+  }
+  if (req.method && req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Method not allowed' });
+    return;
+  }
+
+  const reqStartMs = Date.now();
+  const isVercelServerless = Boolean(process.env.VERCEL);
+
+  try {
+    const { imageBase64, mimeType, problemText, bypassCache } = await readJsonBody<{
+      imageBase64?: string;
+      mimeType?: string;
+      problemText?: string;
+      bypassCache?: boolean;
+    }>(req);
+
+    if (!imageBase64 && (!problemText || !problemText.trim())) {
+      sendJson(res, 400, { error: 'Unggah gambar/PDF soal atau isi deskripsi soal terlebih dahulu.' });
+      return;
+    }
+
+    const cleanedBase64 =
+      imageBase64 && mimeType
+        ? imageBase64.includes(',')
+          ? imageBase64.split(',')[1]
+          : imageBase64
+        : '';
+    const cacheKey = createHash('sha256')
+      .update(`${mimeType || ''}|${problemText || ''}|${cleanedBase64}`)
+      .digest('hex');
+
+    if (!bypassCache) {
+      const cached = getCachedRecognize(cacheKey);
+      if (cached) {
+        sendJson(res, 200, cached);
+        return;
+      }
+      const existingFlight = inFlightRecognize.get(cacheKey);
+      if (existingFlight) {
+        const sharedResult = await existingFlight;
+        sendJson(res, 200, sharedResult);
+        return;
+      }
+    }
+
+    const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+    if (cleanedBase64 && mimeType) {
+      parts.push({
+        inlineData: {
+          mimeType,
+          data: cleanedBase64,
+        },
+      });
+    }
+
+    const hasImage = Boolean(cleanedBase64 && mimeType);
+    const instruction = `Senior Structural Engineer OCR: extract the exact 2D structural model (${hasImage ? 'image/PDF' : 'text'}).
+RULES:
+1. NEVER invent numbers/loads/supports. If missing/blurry, set isReadable=false & explain in clarificationNeeded.
+2. "extractedProblemText": fluent Indonesian problem statement detailing nodes, dimensions (m), supports, and every load/moment.
+3. Auto-fill "title" (concise Indonesian) & "structureType" strictly one of: "beam", "cantilever", "overhang", "continuous_beam", "frame", "truss".
+4. BAY NOTATION "N@Lm": "2@2m"=4m, "3@2m"=6m, "7@2m"=14m ("@" often looks like "0": NEVER output 202m/302m/702m; cross-check vertical stacks against horizontal widths). Trace bottom horizontal dimension extension lines left-to-right (center symmetric V-legs around support X if dimensioned to centerline).
+5. NODES & SUPPORT ELEVATIONS: Extract EVERY geometric joint (including unlabeled tower floor intersections! Ensure every bay has all 4 corners). Derive Y from vertical dimension chains: NEVER force all supports to y=0 (e.g., if left slopes to y=8 and right column drops "4m" to roller F, F=(16,4)). Strictly unique IDs ("nA","nT1","nT2","nSup1") & short labels.
+6. COMPLETE MEMBERS & CANONICAL ORIENTATION: Output EVERY bar in the diagram (NEVER only the subset asked in part b!). Orient beams/inclined left->right (start.x < end.x) and columns bottom->top (start.y < end.y). Include all chords, horizontals, inter-tower ties, and exact single ("/" or "\\") or X-bracing per bay. Zero degree-0 isolated nodes. Omit optional E/A/I/h unless non-standard.
+7. SUPPORTS: "none", "pin" (triangle directly on ground/hatch), "roller"/"roller_x" (circle/wheels on hatch), "fixed". Double-check when fx!=0.
+8. LOADS (NEVER emit 0-magnitude loads or phantom support loads):
+   - "nodalLoads": Any force arrow pointing directly ON a node or aligned with a span-divider dimension line goes here (NOT mid-span pointLoads). Include top, underside, & lateral arrows + joint moments mz (-CW, +CCW).
+   - "pointLoads": ONLY arrows strictly between two nodes (0<positionRatio<1 along start->end). POSITIVE magnitude + direction ("right" 0°, "down" 90°, "left" 180°, "up" -90°, "angled"). NEVER flip ↑ and ↓!
+   - "momentLoads": ANY curved kN·m arc on a member; positionRatio 0..1; magnitude NEGATIVE=clockwise, POSITIVE=CCW.
+   - "distributedLoads": UDL/triangular/trapezoidal banks; startRatio..endRatio (0..1), POSITIVE startMag & endMag (kN/m), direction: "down" (vertical ↓ on horiz/sloped beam), "up" (↑), "left" (← lateral on column), "right" (→ lateral), or "local_perp".
+   - Set memberType="truss" for unloaded axial bars; "beam" or "column" for loaded/flexural/cantilever members.
+9. Provide default steel assumptions in Indonesian in "assumptions".`;
+
     const buildWireframePreviewPart = (clean: ReturnType<typeof sanitizeRecognized>) => {
       const nodeMap = new Map(clean.cleanNodes.map((n) => [n.id, n]));
       const memberMap = new Map(clean.cleanMembers.map((m) => [m.id, m]));
@@ -2110,6 +2110,175 @@ export async function handleAiTutorAnalogy(req: ApiRequest, res: ApiResponse): P
     sendJson(res, 200, JSON.parse((response.text ?? '{}').trim()));
   } catch (err: unknown) {
     console.error('AI tutor analogy error:', err);
+    const parsedErr = parseGeminiError(err);
+    sendJson(res, parsedErr.code, {
+      error: parsedErr.message,
+      retryable: parsedErr.retryable,
+    });
+  }
+}
+
+export async function handleAiPhotoCorrect(req: ApiRequest, res: ApiResponse): Promise<void> {
+  if (req.method === 'OPTIONS') {
+    sendJson(res, 204, {});
+    return;
+  }
+  if (req.method && req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Method not allowed' });
+    return;
+  }
+
+  try {
+    const { feedback, currentModel, imageBase64, mimeType, history } = await readJsonBody<{
+      feedback: string;
+      currentModel?: {
+        title?: string;
+        structureType?: string;
+        materialName?: string;
+        problemText?: string;
+        assumptions?: string[];
+        nodes?: StructuralNode[];
+        members?: StructuralMember[];
+        loads?: StructuralLoad[];
+      };
+      imageBase64?: string;
+      mimeType?: string;
+      history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+    }>(req);
+
+    if (!feedback || !feedback.trim()) {
+      sendJson(res, 400, { error: 'Tuliskan bagian yang perlu diperbaiki terlebih dahulu.' });
+      return;
+    }
+    if (!currentModel || !Array.isArray(currentModel.nodes) || !Array.isArray(currentModel.members)) {
+      sendJson(res, 400, { error: 'Model struktur saat ini belum tersedia untuk dikoreksi.' });
+      return;
+    }
+
+    const loads = Array.isArray(currentModel.loads) ? currentModel.loads : [];
+    const currentSnapshot = {
+      title: currentModel.title || 'Model Struktur',
+      structureType: currentModel.structureType || 'beam',
+      materialName: currentModel.materialName || 'Baja',
+      extractedProblemText: currentModel.problemText || '',
+      assumptions: currentModel.assumptions || [],
+      nodes: currentModel.nodes.map((n) => ({
+        id: n.id,
+        label: n.label,
+        x: n.x,
+        y: n.y,
+        support: n.support,
+      })),
+      members: currentModel.members.map((m) => ({
+        id: m.id,
+        label: m.label,
+        startNodeId: m.startNodeId,
+        endNodeId: m.endNodeId,
+        E: m.E,
+        A: m.A,
+        I: m.I,
+        h: m.h,
+        memberType: m.memberType,
+      })),
+      pointLoads: loads.filter((l): l is PointLoad => l.type === 'point'),
+      distributedLoads: loads.filter((l): l is DistributedLoad => l.type === 'distributed'),
+      momentLoads: loads.filter((l) => l.type === 'moment'),
+      nodalLoads: loads.filter((l) => l.type === 'nodal'),
+    };
+
+    const parts: GeminiPart[] = [];
+    const cleanedBase64 =
+      imageBase64 && mimeType
+        ? imageBase64.includes(',')
+          ? imageBase64.split(',')[1]
+          : imageBase64
+        : '';
+    if (cleanedBase64 && mimeType && mimeType.startsWith('image/')) {
+      parts.push({
+        inlineData: {
+          mimeType,
+          data: cleanedBase64,
+        },
+      });
+    }
+
+    const recentHistory = (history || [])
+      .slice(-4)
+      .map((h) => `${h.role === 'user' ? 'Pengguna' : 'Asisten'}: ${h.text}`)
+      .join('\n');
+
+    const promptText = `Anda adalah Asisten AI Koreksi Pemodelan Struktur Teknik Sipil.
+Pengguna menemukan kesalahan pembacaan pada model JSON hasil OCR/pemodelan saat ini dan meminta perbaikan.
+${cleanedBase64 ? 'Foto soal asli disertakan di atas agar Anda dapat mencocokkan kembali detail visualnya jika diperlukan.' : ''}
+
+ATURAN PERBAIKAN KETAT:
+1. Terapkan HANYA perubahan yang diminta pengguna (dan konsekuensi geometrisnya yang wajar). Pertahankan simpul, batang, dan beban lain yang sudah benar!
+2. Kamus istilah tumpuan (support):
+   - "jepit" / "fixed" -> support = "fixed"
+   - "sendi" / "engsel" / "pin" -> support = "pin"
+   - "rol" / "roll" / "rol vertikal" / "roller" -> support = "roller"
+   - "rol horizontal" / "rol samping" / "rol dinding" -> support = "roller_x"
+   - "bebas" / "ujung bebas" / "tidak ada tumpuan" -> support = "none"
+3. Jika pengguna mengubah panjang suatu bentang (misalnya AB dari 4 m menjadi 6 m), geser koordinat X/Y simpul-simpul terhubung setelahnya secara konsisten agar panjang batang lain tidak ikut rusak.
+4. Jika pengguna mengubah/menambah/menghapus beban, pastikan arah dan jenis beban akurat ("pointLoads", "distributedLoads", "momentLoads", "nodalLoads") tanpa beban bernilai 0.
+5. Perbarui "structureType" ("beam", "cantilever", "overhang", "continuous_beam", "frame", "truss"), "title", dan "extractedProblemText" agar selaras dengan model terbaru.
+6. Isi "correctionSummary" dalam bahasa Indonesia yang ringkas, jelas, dan ramah menjelaskan bagian apa saja yang baru saja diperbaiki.
+
+MODEL SAAT INI (JSON):
+${JSON.stringify(currentSnapshot)}
+
+${recentHistory ? `RIWAYAT KOREKSI SEBELUMNYA:\n${recentHistory}\n\n` : ''}PERINTAH KOREKSI PENGGUNA:
+"${feedback.trim()}"`;
+
+    parts.push({ text: promptText });
+
+    const correctionSchema = {
+      type: SchemaType.OBJECT,
+      properties: {
+        ...recognitionSchema.properties,
+        correctionSummary: { type: SchemaType.STRING },
+      },
+      required: [...recognitionSchema.required, 'correctionSummary'],
+    };
+
+    const { result: response, modelUsed } = await runWithModelFallbackAndRetry((modelName, apiKey) =>
+      generateWithActiveTransport({
+        model: modelName,
+        apiKey,
+        contents: { parts },
+        config: {
+          thinkingConfig: { thinkingLevel: 'LOW' },
+          responseMimeType: 'application/json',
+          responseSchema: correctionSchema,
+        },
+      })
+    );
+
+    const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
+    const clean = sanitizeRecognized(parsed);
+    const audit = auditTopology(clean);
+    const isTopologyIncomplete =
+      audit.isolatedCount > 0 ||
+      audit.components > 1 ||
+      (!audit.solverValid && clean.cleanNodes.length >= 4 && clean.cleanMembers.length < clean.cleanNodes.length);
+
+    sendJson(res, 200, {
+      ...clean.rawParsed,
+      nodes: clean.cleanNodes,
+      members: clean.cleanMembers,
+      pointLoads: clean.cleanPointLoads,
+      distributedLoads: clean.cleanDistLoads,
+      momentLoads: clean.cleanMomentLoads,
+      nodalLoads: clean.cleanNodalLoads,
+      correctionSummary:
+        (typeof parsed.correctionSummary === 'string' && parsed.correctionSummary.trim()) ||
+        'Model struktur berhasil diperbarui sesuai koreksi Anda.',
+      auditWarnings: audit.issues,
+      isTopologyIncomplete,
+      modelUsed,
+    });
+  } catch (err: unknown) {
+    console.error('AI photo correct error:', err);
     const parsedErr = parseGeminiError(err);
     sendJson(res, parsedErr.code, {
       error: parsedErr.message,
