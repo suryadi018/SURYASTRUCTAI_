@@ -67,6 +67,51 @@ const VALID_STRUCTURE_TYPES: StructuralModel['structureType'][] = [
   'truss',
 ];
 
+const OCR_CACHE_STORAGE_KEY = 'suryastruct_ocr_cache_v1';
+const OCR_CACHE_MAX_ENTRIES = 10;
+
+function computeFastHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const step = Math.max(1, Math.floor(input.length / 8000));
+  for (let i = 0; i < input.length; i += step) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${input.length}_${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function readClientOcrCache(key: string): any | null {
+  try {
+    const raw = localStorage.getItem(OCR_CACHE_STORAGE_KEY);
+    if (!raw) return null;
+    const list = JSON.parse(raw) as Array<{ k: string; v: unknown }>;
+    const hit = list.find((item) => item.k === key);
+    return hit ? hit.v : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeClientOcrCache(key: string, payload: unknown): void {
+  try {
+    const raw = localStorage.getItem(OCR_CACHE_STORAGE_KEY);
+    const list = raw ? (JSON.parse(raw) as Array<{ k: string; v: unknown }>) : [];
+    const filtered = list.filter((item) => item.k !== key);
+    filtered.unshift({ k: key, v: payload });
+    if (filtered.length > OCR_CACHE_MAX_ENTRIES) {
+      filtered.length = OCR_CACHE_MAX_ENTRIES;
+    }
+    localStorage.setItem(OCR_CACHE_STORAGE_KEY, JSON.stringify(filtered));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export function PhotoSolverPanel({
   model,
   onModelChange,
@@ -236,77 +281,94 @@ export function PhotoSolverPanel({
       return;
     }
 
+    const clientCacheKey = computeFastHash(
+      `${activeImage ? activeMime : 'text'}|${activeText.trim()}|${activeImage || ''}`
+    );
+
     setIsRecognizing(true);
     setAiError(null);
     setClarification(null);
     setServerAuditWarnings([]);
     setRecognitionHint(null);
     try {
-      const sendRecognizeRequest = async () => {
-        const res = await fetch('/api/ai/recognize', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            imageBase64: activeImage || undefined,
-            mimeType: activeImage ? activeMime : undefined,
-            problemText: activeText,
-            bypassCache,
-          }),
-        });
-        const rawText = await res.text();
-        return { res, rawText };
-      };
-
-      let { res, rawText } = await sendRecognizeRequest();
-      const retryDelays = [1800, 3000];
-      for (let retryIdx = 0; retryIdx < retryDelays.length && [429, 503, 504].includes(res.status); retryIdx += 1) {
-        setRecognitionHint(
-          `Jalur AI sedang padat sesaat. Mengalihkan ke jalur cadangan secara otomatis (percobaan ${retryIdx + 2}/${retryDelays.length + 1})...`
-        );
-        await new Promise((r) => setTimeout(r, retryDelays[retryIdx]));
-        ({ res, rawText } = await sendRecognizeRequest());
-      }
-
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      let data: any = {};
-      try {
-        data = JSON.parse(rawText);
-      } catch {
-        const trimmed = rawText.trim();
-        if (res.status === 404 || trimmed.includes('NOT_FOUND')) {
-          data = {
-            error:
-              'Layanan AI OCR (/api/ai/recognize) tidak ditemukan (404). Pastikan server API aktif dan deployment terbaru sudah menyertakan endpoint /api serta GEMINI_API_KEY.',
-          };
-        } else if (trimmed.includes('FUNCTION_INVOCATION_TIMEOUT') || res.status === 504) {
-          data = {
-            error:
-              'Waktu eksekusi fungsi server AI habis (504 Timeout). Coba unggah ulang foto beresolusi sedikit lebih kecil atau pastikan Fluid Compute / timeout fungsi Vercel aktif.',
-          };
-        } else if (trimmed.includes('FUNCTION_INVOCATION_FAILED')) {
-          data = {
-            error:
-              'Fungsi server AI (/api/ai/recognize) mengalami kegagalan eksekusi di hosting. Pastikan deployment terbaru sudah ter-build ulang dan GEMINI_API_KEY valid pada Environment Variables.',
-          };
-        } else if (res.status === 413) {
-          data = {
-            error:
-              'Ukuran foto atau PDF melebihi batas unggahan server (413). Silakan gunakan foto dengan resolusi atau ukuran lebih kecil.',
-          };
-        } else if (trimmed.startsWith('<')) {
-          data = {
-            error: `Server mengembalikan respons tidak terduga (${res.status}). Silakan coba lagi sebentar.`,
-          };
-        } else {
-          data = { error: trimmed || 'Respons server tidak valid.' };
+      let data: any = !bypassCache ? readClientOcrCache(clientCacheKey) : null;
+
+      if (!data) {
+        const sendRecognizeRequest = async () => {
+          const res = await fetch('/api/ai/recognize', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              imageBase64: activeImage || undefined,
+              mimeType: activeImage ? activeMime : undefined,
+              problemText: activeText,
+              bypassCache,
+            }),
+          });
+          const rawText = await res.text();
+          return { res, rawText };
+        };
+
+        let { res, rawText } = await sendRecognizeRequest();
+        // Only auto-retry once on transient 503/504; never amplify 429 rate-limit hits
+        if ([503, 504].includes(res.status)) {
+          setRecognitionHint(
+            'Jalur AI sedang padat sesaat. Mengalihkan ke jalur cadangan secara otomatis...'
+          );
+          await new Promise((r) => setTimeout(r, 1200));
+          ({ res, rawText } = await sendRecognizeRequest());
         }
-      }
-      if (!res.ok) {
-        const msg =
-          typeof data?.error === 'string'
-            ? data.error
-            : 'Server AI sedang padat (503). Silakan coba beberapa detik lagi.';
-        throw new Error(msg);
+
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          const trimmed = rawText.trim();
+          if (res.status === 404 || trimmed.includes('NOT_FOUND')) {
+            data = {
+              error:
+                'Layanan AI OCR (/api/ai/recognize) tidak ditemukan (404). Pastikan server API aktif dan deployment terbaru sudah menyertakan endpoint /api serta GEMINI_API_KEY.',
+            };
+          } else if (trimmed.includes('FUNCTION_INVOCATION_TIMEOUT') || res.status === 504) {
+            data = {
+              error:
+                'Waktu eksekusi fungsi server AI habis (504 Timeout). Coba unggah ulang foto beresolusi sedikit lebih kecil atau tekan Coba Lagi.',
+            };
+          } else if (trimmed.includes('FUNCTION_INVOCATION_FAILED')) {
+            data = {
+              error:
+                'Fungsi server AI (/api/ai/recognize) mengalami kegagalan eksekusi di hosting. Pastikan deployment terbaru sudah ter-build ulang dan GEMINI_API_KEY valid pada Environment Variables.',
+            };
+          } else if (res.status === 413) {
+            data = {
+              error:
+                'Ukuran foto atau PDF melebihi batas unggahan server (413). Silakan gunakan foto dengan resolusi atau ukuran lebih kecil.',
+            };
+          } else if (trimmed.startsWith('<')) {
+            data = {
+              error: `Server mengembalikan respons tidak terduga (${res.status}). Silakan coba lagi sebentar.`,
+            };
+          } else {
+            data = { error: trimmed || 'Respons server tidak valid.' };
+          }
+        }
+        if (!res.ok) {
+          const msg =
+            typeof data?.error === 'string'
+              ? data.error
+              : 'Server AI sedang padat (503). Silakan coba beberapa detik lagi.';
+          throw new Error(msg);
+        }
+
+        if (
+          !data.isTopologyIncomplete &&
+          Array.isArray(data.nodes) &&
+          data.nodes.length >= 2 &&
+          Array.isArray(data.members) &&
+          data.members.length >= 1
+        ) {
+          writeClientOcrCache(clientCacheKey, data);
+        }
       }
 
       if (data.clarificationNeeded) {

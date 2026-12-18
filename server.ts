@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
+  getConfiguredGeminiKeys,
   handleAiChat,
   handleAiRecognize,
   handleAiTutorAnalogy,
@@ -14,8 +15,8 @@ import {
 
 dotenv.config();
 
-setGeminiTransport(async ({ model, contents, config }) => {
-  const apiKey = process.env.GEMINI_API_KEY;
+setGeminiTransport(async ({ model, apiKey: overrideKey, contents, config }) => {
+  const apiKey = overrideKey || getConfiguredGeminiKeys()[0];
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured in the server environment.');
   }
@@ -27,7 +28,7 @@ setGeminiTransport(async ({ model, contents, config }) => {
       },
     },
   });
-  const timeoutMs = model === 'gemini-4-hydrogen' ? 15_000 : 28_000;
+  const timeoutMs = model === 'gemini-4-hydrogen' ? 16_000 : 28_000;
   const response = await Promise.race([
     ai.models.generateContent({
       model,
@@ -41,7 +42,7 @@ setGeminiTransport(async ({ model, contents, config }) => {
               ? {
                   thinkingLevel:
                     ThinkingLevel[config.thinkingConfig.thinkingLevel as keyof typeof ThinkingLevel] ||
-                    ThinkingLevel.HIGH,
+                    ThinkingLevel.LOW,
                 }
               : undefined,
           }

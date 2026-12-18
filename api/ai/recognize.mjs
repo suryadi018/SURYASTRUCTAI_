@@ -2150,6 +2150,24 @@ var SchemaType = {
   ARRAY: "ARRAY"
 };
 var customGenerateFn = null;
+function getConfiguredGeminiKeys() {
+  const candidates = [];
+  const pushKey = (raw) => {
+    const trimmed = (raw || "").trim();
+    if (!trimmed || trimmed === "MY_GEMINI_API_KEY") return;
+    if (!candidates.includes(trimmed)) candidates.push(trimmed);
+  };
+  if (process.env.GEMINI_API_KEYS) {
+    for (const part of process.env.GEMINI_API_KEYS.split(/[\s,;]+/)) {
+      pushKey(part);
+    }
+  }
+  pushKey(process.env.GEMINI_API_KEY);
+  for (let i = 2; i <= 10; i += 1) {
+    pushKey(process.env[`GEMINI_API_KEY_${i}`]);
+  }
+  return candidates;
+}
 function sendJson(res, statusCode, payload) {
   if (typeof res.status === "function" && typeof res.json === "function") {
     const target = res.status(statusCode);
@@ -2194,7 +2212,7 @@ async function readJsonBody(req) {
   return JSON.parse(raw);
 }
 async function callGeminiRest(params) {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = params.apiKey || getConfiguredGeminiKeys()[0];
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not configured in the server environment.");
   }
@@ -2230,7 +2248,7 @@ async function callGeminiRest(params) {
       },
       body: JSON.stringify(body),
       signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(
-        process.env.VERCEL ? params.model === PRIMARY_MODEL ? 1e4 : 2e4 : params.model === PRIMARY_MODEL ? 12e3 : 24e3
+        process.env.VERCEL ? params.model === PRIMARY_MODEL ? 14e3 : 2e4 : params.model === PRIMARY_MODEL ? 16e3 : 24e3
       ) : void 0
     });
     const rawText2 = await response.text();
@@ -2259,17 +2277,23 @@ async function callGeminiRest(params) {
   return { text };
 }
 function generateWithActiveTransport(params) {
-  if (!process.env.GEMINI_API_KEY) {
+  const keys = getConfiguredGeminiKeys();
+  if (keys.length === 0 && !customGenerateFn) {
     return Promise.reject(new Error("GEMINI_API_KEY is not configured in the server environment."));
   }
   if (customGenerateFn) {
-    return customGenerateFn(params);
+    return customGenerateFn({
+      ...params,
+      apiKey: params.apiKey || keys[0]
+    });
   }
   return callGeminiRest(params);
 }
 var PRIMARY_MODEL = "gemini-4-hydrogen";
 var FALLBACK_MODEL = "gemini-3.5-flash-lite";
 var primaryCooldownUntil = 0;
+var keyCooldownUntil = /* @__PURE__ */ new Map();
+var keyRotationCursor = 0;
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -2332,32 +2356,40 @@ function parseGeminiError(err) {
     message: innerMessage || "Terjadi kendala saat memproses permintaan AI."
   };
 }
+function pickOrderedKeys() {
+  const keys = getConfiguredGeminiKeys();
+  if (keys.length <= 1) return keys;
+  const startIdx = keyRotationCursor % keys.length;
+  keyRotationCursor = (keyRotationCursor + 1) % keys.length;
+  const rotated = [...keys.slice(startIdx), ...keys.slice(0, startIdx)];
+  const now = Date.now();
+  const healthy = rotated.filter((k) => now >= (keyCooldownUntil.get(k) ?? 0));
+  const cooled = rotated.filter((k) => now < (keyCooldownUntil.get(k) ?? 0));
+  return [...healthy, ...cooled];
+}
 async function runWithModelFallbackAndRetry(operation, preferredModel, deadlineMs = Date.now() + 45e3) {
   const now = Date.now();
   const primaryActive = now >= primaryCooldownUntil && preferredModel !== FALLBACK_MODEL;
-  const plan = primaryActive ? [
-    { model: PRIMARY_MODEL, waitBeforeMs: 0 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 0 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 700 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 1400 }
-  ] : [
-    { model: FALLBACK_MODEL, waitBeforeMs: 0 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 700 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 1400 },
-    { model: PRIMARY_MODEL, waitBeforeMs: 700 }
-  ];
+  const orderedKeys = pickOrderedKeys();
+  const keyPool = orderedKeys.length > 0 ? orderedKeys : [void 0];
+  const baseModels = primaryActive ? [PRIMARY_MODEL, FALLBACK_MODEL] : [FALLBACK_MODEL, PRIMARY_MODEL];
+  const attempts = [];
+  for (const model of baseModels) {
+    for (const apiKey of keyPool) {
+      attempts.push({ model, apiKey, waitBeforeMs: 0 });
+    }
+  }
+  attempts.push({ model: FALLBACK_MODEL, apiKey: keyPool[0], waitBeforeMs: 900 });
   const exhaustedModels = /* @__PURE__ */ new Set();
+  const exhaustedKeyModels = /* @__PURE__ */ new Set();
   let lastErr;
   let lastWasImmediateSkip = false;
   let timeoutRetries = 0;
-  let fallback429Retries = 0;
-  for (const step of plan) {
-    if (exhaustedModels.has(step.model)) {
-      continue;
-    }
-    if (Date.now() >= deadlineMs && lastErr) {
-      break;
-    }
+  for (const step of attempts) {
+    const kmKey = `${step.model}::${step.apiKey || "default"}`;
+    if (exhaustedModels.has(step.model)) continue;
+    if (step.waitBeforeMs === 0 && exhaustedKeyModels.has(kmKey)) continue;
+    if (Date.now() >= deadlineMs && lastErr) break;
     if (step.waitBeforeMs > 0 && !lastWasImmediateSkip) {
       const remaining = deadlineMs - Date.now();
       if (remaining <= 200 && lastErr) break;
@@ -2366,7 +2398,7 @@ async function runWithModelFallbackAndRetry(operation, preferredModel, deadlineM
     }
     lastWasImmediateSkip = false;
     try {
-      const result = await operation(step.model);
+      const result = await operation(step.model, step.apiKey);
       return { result, modelUsed: step.model };
     } catch (err) {
       lastErr = err;
@@ -2376,35 +2408,39 @@ async function runWithModelFallbackAndRetry(operation, preferredModel, deadlineM
         lastWasImmediateSkip = true;
         if (step.model === PRIMARY_MODEL) primaryCooldownUntil = Date.now() + 3e5;
       } else if (parsed.code === 429) {
-        if (step.model === PRIMARY_MODEL) {
-          primaryCooldownUntil = Date.now() + 3e5;
-          exhaustedModels.add(PRIMARY_MODEL);
-          lastWasImmediateSkip = true;
-        } else {
-          fallback429Retries += 1;
-          if (fallback429Retries >= 2) {
-            break;
-          }
-          await sleep(Math.min(1800, Math.max(0, deadlineMs - Date.now() - 500)));
-          lastWasImmediateSkip = true;
+        exhaustedKeyModels.add(kmKey);
+        if (step.apiKey) {
+          keyCooldownUntil.set(step.apiKey, Date.now() + 65e3);
         }
+        if (step.model === PRIMARY_MODEL && keyPool.length <= 1) {
+          primaryCooldownUntil = Date.now() + 18e4;
+          exhaustedModels.add(PRIMARY_MODEL);
+        }
+        lastWasImmediateSkip = true;
+      } else if (parsed.code === 403 || parsed.code === 400) {
+        exhaustedKeyModels.add(kmKey);
+        if (step.apiKey && parsed.code === 403) {
+          keyCooldownUntil.set(step.apiKey, Date.now() + 3e5);
+        }
+        const hasAnotherKey = keyPool.some((k) => k !== step.apiKey && !exhaustedKeyModels.has(`${step.model}::${k || "default"}`));
+        if (!parsed.retryable && !hasAnotherKey) {
+          throw err;
+        }
+        lastWasImmediateSkip = true;
       } else if (parsed.code === 504) {
         timeoutRetries += 1;
         if (step.model === PRIMARY_MODEL) {
-          primaryCooldownUntil = Date.now() + 18e4;
+          primaryCooldownUntil = Date.now() + 12e4;
           exhaustedModels.add(PRIMARY_MODEL);
           lastWasImmediateSkip = true;
         } else if (timeoutRetries >= 2) {
           break;
         }
       } else if (step.model === PRIMARY_MODEL && parsed.retryable) {
-        primaryCooldownUntil = Date.now() + 24e4;
+        primaryCooldownUntil = Date.now() + 18e4;
         lastWasImmediateSkip = true;
       }
-      if (!parsed.retryable) {
-        throw err;
-      }
-      console.warn(`Gemini transient failure on ${step.model} (code ${parsed.code}), switching/retrying...`);
+      console.warn(`Gemini attempt failed on ${step.model} (code ${parsed.code}), rotating key/model...`);
     }
   }
   throw lastErr;
@@ -2473,67 +2509,22 @@ async function handleAiRecognize(req, res) {
       });
     }
     const hasImage = Boolean(cleanedBase64 && mimeType);
-    const instruction = `You are a Senior Structural Engineer and Computational Mechanics OCR Specialist.
-Analyze the provided structural engineering problem (${hasImage ? "image/PDF uploaded by user" : "text description"}) and extract the exact digital structural model AUTOMATICALLY.
-CRITICAL RULES:
-1. NEVER invent or fabricate dimensions, loads, or supports that are not clearly visible or stated.
-2. If the image is blurry, unreadable, or missing key numerical values (such as span length L or load magnitude P/q), set "isReadable" to false (or set "clarificationNeeded" explaining exactly which numbers are missing or ambiguous) while extracting whatever IS readable.
-3. AUTOMATIC PROBLEM DESCRIPTION ("extractedProblemText"):
-   - Write a complete, natural, fluent Indonesian civil engineering problem statement describing EVERYTHING visible in the photo/problem: structure type, node labels (A, B, C, ...), member lengths/coordinates in meters, support type at every support node (sendi/pin, rol/roller, jepit/fixed), and every load (terpusat P in kN, merata/segitiga/trapesium q in kN/m, momen M in kNm, gaya simpul Fx/Fy) along with its exact position/span.
-4. AUTOMATIC CLASSIFICATION: You MUST automatically determine both "title" and "structureType" directly from the problem \u2014 the user does NOT select them manually.
-   - "title": Write a concise, informative Indonesian engineering title summarizing the structure, supports, span, and loads.
-   - "structureType": Choose strictly ONE of: "beam", "cantilever", "overhang", "continuous_beam", "frame", "truss".
-5. DIMENSION NOTATION "N@Lm" (CRITICAL!):
-   - Engineering drawings often write repeated bay spacing as "2@2m", "3@2m", "7@2m" meaning COUNT \xD7 SPACING (2\xD72m = 4m, 3\xD72m = 6m, 7\xD72m = 14m).
-   - Due to font scaling/anti-aliasing, "@" frequently looks like "0" (e.g., "202 m" = 2@2m = 4 m total; "302 m" = 3@2m = 6 m total; "702 m" = 7@2m = 14 m total).
-   - ALWAYS cross-check vertical heights against horizontal widths (e.g. 4m, 3m, 2m, 1m). A truss 8m wide NEVER has 202m, 302m, or 702m height! Convert all bay stacks into exact meter coordinates starting from y=0 at the bottom supports.
-   - Trace vertical extension lines of bottom horizontal dimension chains strictly left-to-right, distinguishing column faces from centered support axes (e.g., if a dimension line ends on a support's centerline beneath a symmetric V-leg, center that upper tower \xB1half-width symmetrically around that support's X coordinate: e.g. 4m + 3m = 7m support centerline with 1m half-width -> chords at x=6 and x=8) so X-coordinates match the drawing's exact geometry.
-6. UNIQUE NODE IDS, SUPPORT ELEVATIONS & COMPLETE JOINT COVERAGE:
-   - Extract EVERY SINGLE geometric joint in the ENTIRE drawing (all supports, every intermediate floor/bay joint, all top chord joints, across ALL towers/bays \u2014 left, middle, and right).
-   - UNLABELED INTERSECTION NODES (CRITICAL FOR MULTI-STORY TRUSSES!): Do NOT extract ONLY joints that have printed letters (e.g. P, Q, R)! Where a horizontal floor bar meets an unlabeled vertical chord column inside a tower (for example the left vertical chord below "O" or right corners opposite A, B, C, D), you MUST STILL create a distinct node for that intersection so EVERY bay has all 4 corner nodes!
-   - UNEQUAL COLUMN & SUPPORT ELEVATIONS (CRITICAL!): NEVER assume all supports lie on y=0! Always derive EVERY joint's Y-coordinate from the vertical dimension chains and dashed horizontal extension lines! For example, if the left rafter AB rises 8 m from pin A(0,0) to beam level B..E at y=8, and right column EF has vertical dimension "4 m" dropping from E(16,8) to roller F, then F MUST be at y = 8 - 4 = 4 (F=(16,4)), NEVER (16,0)! Verify EVERY support's elevation carefully.
-   - Every distinct geometric joint MUST have a STRICTLY UNIQUE "id" (e.g., "nA", "nB", "nSup1", "nSup2", "nR1", "nR2" or "n1", "n2", ...) and a SHORT distinct "label" (1\u20134 chars \u2014 NEVER reuse "S1"/"S2" at supports if S/T/U appear on upper floors; use "Sup1"/"Sup2"/"Sup3" or printed letters!).
-   - If two separate joints share the same printed letter (e.g. "T" or "U"), NEVER reuse the same "id"! Give distinct IDs ("nT1", "nT2") and distinct labels ("T1", "T2").
-   - Convert all coordinates to meters (m) from the lowest-left datum (0,0), and all loads to kN or kN/m.
-7. COMPLETE MEMBER CONNECTIVITY & CANONICAL ORIENTATION (DO NOT STOP EARLY!):
-   - CRITICAL WARNING: Exam/textbook text often asks to solve a small subset of bars (e.g. "Hitung gaya dalam pada batang WA, AX, XE, AE, EB, EF dan AB"). NEVER output only those 5\u20137 asked bars! You MUST output EVERY SINGLE physical bar/line segment drawn in the ENTIRE structural diagram (every vertical chord, inclined outer chord, horizontal level beam, horizontal inter-tower tie link, and every diagonal brace \u2014 often 30\u201358+ bars in a compound truss)!
-   - CANONICAL ORIENTATION: For beams, overhangs, and inclined members, ALWAYS orient startNodeId -> endNodeId left-to-right (startNode.x < endNode.x), and for vertical columns orient bottom-to-top (startNode.y < endNode.y), so "positionRatio" (0..1) and "startRatio..endRatio" (0..1) ALWAYS run left-to-right or bottom-to-top cleanly!
-   - CHECK EVERY SINGLE RECTANGULAR/TRAPEZOIDAL BAY IN TRUSSES: In a multi-story truss tower (e.g. 6 stacked bays from y=2 to y=14, plus 5 stacked bays on the left tower), inspect EACH bay carefully bottom-to-top and include ALL horizontal tie bars bridging between towers AND the diagonal bracing visible inside EACH bay! Look closely for BOTH single-diagonal bays ("/" OR "\\") AND X-braced bays where TWO crossing diagonals ("/" AND "\\") visibly intersect inside the same bay!
-   - ZERO nodes may be left disconnected (degree = 0)! Verify every single node in "nodes" is connected in "members".
-   - Ensure every member's startNodeId/endNodeId references an exact valid node "id" from "nodes" and startNodeId !== endNodeId. Omit optional E/A/I/h fields on members unless non-standard properties are printed in the problem (server supplies steel defaults).
-8. SUPPORT DETECTION RULES (VERY IMPORTANT):
-   - Support types allowed: "none", "pin", "roller", "roller_x", "fixed".
-   - Carefully distinguish PIN ("pin" = sendi, triangle resting directly on hatched ground line without rollers/gap, resists BOTH Fx and Fy) vs ROLLER ("roller" = rol, circle resting above hatched ground or triangle sitting on circles/wheels, resists Fy only). Note: Multiple supports can be triangles resting directly on hatched ground (e.g. BOTH left and middle supports = "pin", right support = "roller").
-   - If horizontal loads (fx != 0) act on the structure, double-check every support symbol carefully so pin/fixed supports are accurately labeled.
-9. COMPLETE LOAD EXTRACTION \u2014 CONCENTRATED FORCES, MOMENTS & DISTRIBUTED LOADS (CRITICAL!):
-   - Scan EVERY SINGLE part of the drawing for external loads:
-     a) JOINT CONCENTRATED LOADS -> "nodalLoads":
-        - STRICT JOINT-ALIGNMENT RULE: Any arrow pointing directly ONTO a labeled joint (e.g. C or D) OR aligned directly with a span-divider dimension extension line (e.g. at the 5 m | 3 m or 3 m | 2 m divider line!) MUST go in "nodalLoads" at that exact node ID \u2014 NEVER place a joint-aligned arrow as a mid-span "pointLoads" at positionRatio=0.5!
-        - Check ABOVE beams/top chords (e.g. 50 kN \u2193 pointing at C -> fx=0, fy=-50), BELOW beams/bottom chords (e.g. 50 kN \u2191 pushing upward at D -> fx=0, fy=+50; 25 kN \u2193 dangling below F -> fx=0, fy=-25), and LEFT/RIGHT of joints (e.g. +10 kN \u2192 -> fx=+10).
-        - If a concentrated moment arc acts directly ON a joint, set "mz" (negative for clockwise, positive for counter-clockwise).
-     b) INTERMEDIATE MEMBER POINT LOADS -> "pointLoads":
-        - Use "pointLoads" ONLY when an arrow clearly hits STRICTLY BETWEEN two nodes along a member's span/height (0 < positionRatio < 1, e.g. 30 kN \u2192 at mid-height of column AB -> positionRatio: 0.5, direction: "right", angleDeg: 0).
-        - "positionRatio": 0.0 (startNode) to 1.0 (endNode) measured STRICTLY along startNode -> endNode (left-to-right for beams/inclined, bottom-to-top for columns).
-        - ALWAYS extract a POSITIVE "magnitude" (> 0) AND BOTH explicit "direction" AND "angleDeg" matching the arrow head direction in the drawing:
-          * "right" (angleDeg: 0): horizontal arrow pointing RIGHT (\u2192)
-          * "down" (angleDeg: 90): vertical arrow pointing DOWN (\u2193)
-          * "left" (angleDeg: 180): horizontal arrow pointing LEFT (\u2190)
-          * "up" (angleDeg: -90): vertical arrow pointing UP (\u2191) (NEVER confuse \u2191 with \u2193!)
-          * "angled": inclined/oblique arrow where cos(angleDeg) is X direction and -sin(angleDeg) is Y direction.
-     c) CONCENTRATED MOMENTS ON MEMBERS -> "momentLoads":
-        - Look carefully for ANY curved circular/C-shaped arrow labeled in kN\xB7m or kNm on vertical columns, beams, or overhangs (e.g. "60 kN\xB7m" clockwise arc at mid-height of column DE)!
-        - Extract EVERY curved moment arrow with "positionRatio" (0..1) and "magnitude": NEGATIVE (e.g. -60) for CLOCKWISE (\u21BB / searah jarum jam), POSITIVE (e.g. +60) for COUNTER-CLOCKWISE (\u21BA / berlawanan jarum jam)!
-     d) DISTRIBUTED LOADS -> "distributedLoads":
-        - Uniform rectangular, triangular, or trapezoidal load arrow banks (e.g. q = 40 kN/m on cantilever W-A, or 10 kN/m \u2190 horizontal wind load on column E-F):
-        - "startRatio".."endRatio" (0..1 from startNode to endNode), POSITIVE "startMag" & "endMag" in kN/m, AND explicit "direction":
-          * "down": arrows point VERTICALLY DOWNWARD (\u2193) \u2014 use this for gravity loads on horizontal OR inclined beams/rafters (e.g. 20 kN/m \u2193 on sloped beam AB)!
-          * "up": arrows point VERTICALLY UPWARD (\u2191)
-          * "left": arrows point HORIZONTALLY LEFTWARD (\u2190) \u2014 e.g. 10 kN/m \u2190 pushing leftward on the right face of vertical column EF -> direction: "left", startMag: 10, endMag: 10!
-          * "right": arrows point HORIZONTALLY RIGHTWARD (\u2192) \u2014 e.g. wind load pushing rightward on the left face of a vertical column -> direction: "right"
-          * "local_perp": ONLY if arrows are drawn explicitly perpendicular to an inclined member instead of vertical/horizontal.
-   - Set "memberType": "truss" on unloaded pin-jointed axial truss bars, and "beam" or "column" on members carrying transverse bending loads, UDLs, cantilevers, or concentrated moments!
-   - STRICT RULE: NEVER emit any load with 0 magnitude (do NOT add dummy pointLoads with magnitude=0 or nodalLoads with fx=0, fy=0, mz=0). Do NOT place external loads at ground supports unless an external load arrow explicitly points directly at the support symbol.
-10. Provide reasonable structural steel/concrete E (GPa), A (cm^2), I (cm^4), h (mm) if not specified, and state that assumption in Indonesian in "assumptions".`;
+    const instruction = `Senior Structural Engineer OCR: extract the exact 2D structural model (${hasImage ? "image/PDF" : "text"}).
+RULES:
+1. NEVER invent numbers/loads/supports. If missing/blurry, set isReadable=false & explain in clarificationNeeded.
+2. "extractedProblemText": fluent Indonesian problem statement detailing nodes, dimensions (m), supports, and every load/moment.
+3. Auto-fill "title" (concise Indonesian) & "structureType" strictly one of: "beam", "cantilever", "overhang", "continuous_beam", "frame", "truss".
+4. BAY NOTATION "N@Lm": "2@2m"=4m, "3@2m"=6m, "7@2m"=14m ("@" often looks like "0": NEVER output 202m/302m/702m; cross-check vertical stacks against horizontal widths). Trace bottom horizontal dimension extension lines left-to-right (center symmetric V-legs around support X if dimensioned to centerline).
+5. NODES & SUPPORT ELEVATIONS: Extract EVERY geometric joint (including unlabeled tower floor intersections! Ensure every bay has all 4 corners). Derive Y from vertical dimension chains: NEVER force all supports to y=0 (e.g., if left slopes to y=8 and right column drops "4m" to roller F, F=(16,4)). Strictly unique IDs ("nA","nT1","nT2","nSup1") & short labels.
+6. COMPLETE MEMBERS & CANONICAL ORIENTATION: Output EVERY bar in the diagram (NEVER only the subset asked in part b!). Orient beams/inclined left->right (start.x < end.x) and columns bottom->top (start.y < end.y). Include all chords, horizontals, inter-tower ties, and exact single ("/" or "\\") or X-bracing per bay. Zero degree-0 isolated nodes. Omit optional E/A/I/h unless non-standard.
+7. SUPPORTS: "none", "pin" (triangle directly on ground/hatch), "roller"/"roller_x" (circle/wheels on hatch), "fixed". Double-check when fx!=0.
+8. LOADS (NEVER emit 0-magnitude loads or phantom support loads):
+   - "nodalLoads": Any force arrow pointing directly ON a node or aligned with a span-divider dimension line goes here (NOT mid-span pointLoads). Include top, underside, & lateral arrows + joint moments mz (-CW, +CCW).
+   - "pointLoads": ONLY arrows strictly between two nodes (0<positionRatio<1 along start->end). POSITIVE magnitude + direction ("right" 0\xB0, "down" 90\xB0, "left" 180\xB0, "up" -90\xB0, "angled"). NEVER flip \u2191 and \u2193!
+   - "momentLoads": ANY curved kN\xB7m arc on a member; positionRatio 0..1; magnitude NEGATIVE=clockwise, POSITIVE=CCW.
+   - "distributedLoads": UDL/triangular/trapezoidal banks; startRatio..endRatio (0..1), POSITIVE startMag & endMag (kN/m), direction: "down" (vertical \u2193 on horiz/sloped beam), "up" (\u2191), "left" (\u2190 lateral on column), "right" (\u2192 lateral), or "local_perp".
+   - Set memberType="truss" for unloaded axial bars; "beam" or "column" for loaded/flexural/cantilever members.
+9. Provide default steel assumptions in Indonesian in "assumptions".`;
     const recognitionSchema = {
       type: SchemaType.OBJECT,
       properties: {
@@ -3542,18 +3533,19 @@ Additional user text / context:
 ${problemText && problemText.trim() ? problemText : "(None provided \u2014 extract EVERYTHING purely from the uploaded photo/PDF)"}`
     });
     const runPipeline = async () => {
-      const pipelineDeadlineMs = reqStartMs + (isVercelServerless ? 44e3 : 52e3);
+      const pipelineDeadlineMs = reqStartMs + (isVercelServerless ? 46e3 : 52e3);
       const { result: response1, modelUsed: modelUsed1 } = await runWithModelFallbackAndRetry(
-        (modelName) => generateWithActiveTransport({
+        (modelName, apiKey) => generateWithActiveTransport({
           model: modelName,
+          apiKey,
           contents: { parts },
           config: {
-            thinkingConfig: { thinkingLevel: hasImage ? "MEDIUM" : "LOW" },
+            thinkingConfig: { thinkingLevel: "LOW" },
             responseMimeType: "application/json",
             responseSchema: recognitionSchema
           }
         }),
-        void 0,
+        !hasImage ? FALLBACK_MODEL : void 0,
         pipelineDeadlineMs
       );
       const parsed1 = JSON.parse((response1.text ?? "{}").trim());
@@ -3573,12 +3565,12 @@ ${problemText && problemText.trim() ? problemText : "(None provided \u2014 extra
         }
         const elapsedMs = Date.now() - reqStartMs;
         const severeTopologyBroken = bestAudit.isolatedCount > 0 || bestAudit.components > 1 || !bestAudit.solverValid || bestAudit.issues.length > 0;
-        const passCutoffMs = pass === 2 && severeTopologyBroken ? isVercelServerless ? 38e3 : 44e3 : pass === 2 ? isVercelServerless ? 24e3 : 28e3 : isVercelServerless ? 4e4 : 46e3;
+        const passCutoffMs = pass === 2 && severeTopologyBroken ? isVercelServerless ? 38e3 : 44e3 : pass === 2 ? isVercelServerless ? 24e3 : 28e3 : isVercelServerless ? 36e3 : 42e3;
         if (elapsedMs > passCutoffMs) {
           console.warn(`AI OCR skipping Pass-${pass} at ${elapsedMs}ms to stay fast.`);
           break;
         }
-        if (pass === 3 && bestAudit.issues.length === 0) {
+        if (pass === 3 && bestAudit.isolatedCount === 0 && bestAudit.components <= 1 && bestAudit.solverValid) {
           break;
         }
         const issueSummary = [
@@ -3606,20 +3598,10 @@ ${bestAudit.horizontalSummary.map((h) => `  - ${h}`).join("\n")}
 ` : ""}${bestAudit.diagSummary.length > 0 ? `Slanted/Diagonal bars currently in Image 2 (verify EVERY ONE connects ADJACENT 1-bay floor levels AND matches Image 1 slope BLUE "\\" vs ORANGE "/"):
 ${bestAudit.diagSummary.map((d, idx) => `  ${idx + 1}. ${d}`).join("\n")}
 
-` : ""}CRITICAL VISUAL, GEOMETRIC & LOAD CHECKLIST (FIX EVERY MISMATCH!):
-1. GAPS & MULTI-TOWER SPACING: If Image 1 shows an open clear horizontal gap between two towers/bays bridged only at specific tie levels, verify Image 2 shows that exact gap! NEVER merge distinct vertical columns together at the same X coordinate!
-2. EVERY JOINT & BAY BRACING: Compare EVERY bay inside Image 1 vs Image 2:
-   - Any RED circle in Image 2 marks an ISOLATED JOINT missing its bars! Trace EVERY column, horizontal floor beam, inter-tower tie link, and diagonal brace connecting ALL joints!
-   - EVERY bay diagonal MUST span ONLY 1 single bay (adjacent floor levels y_k -> y_{k+1}), NEVER jumping across an intermediate horizontal bar!
-   - If Image 1 shows ONE diagonal ("/" ORANGE bottom-left->top-right OR "\\" BLUE top-left->bottom-right) in a bay, match that exact direction; if Image 1 visibly shows TWO crossing diagonals ("X") in a bay, keep BOTH!
-3. EXACT DIMENSION, ELEVATION & CHORD GEOMETRY: Verify X and Y coordinates strictly match EVERY dimension line in Image 1 (unequal column heights e.g. 8 m left vs 4 m right, tapered outer chords, support V-legs & centerlines, e.g. 2@2m = 4m, 3@2m = 6m, 7@2m = 14m).
-4. SUPPORTS: Verify green pins vs blue rollers vs fixed blocks match Image 1, and do NOT add phantom lateral arrows at supports unless explicitly drawn in Image 1.
-5. COMPLETE EXTERNAL LOADS & EXACT JOINT/MEMBER POSITION AUDIT (CRITICAL!):
-   Compare EVERY load arrow in Image 1 against the red/amber/purple load markings in Image 2 AND the previous load arrays below:
-   - JOINT-ALIGNED vs MID-SPAN: Check dashed dimension lines and joint letters! If an arrow points directly ON a labeled joint (C, D, etc.) or aligns with a span dimension divider (e.g. 5 m | 3 m | 2 m), put it in "nodalLoads" at that exact node \u2014 NEVER misplace it at positionRatio=0.5 mid-span!
-   - ARROWHEAD DIRECTION: Verify \u2191 ("up", angleDeg:-90, fy>0) vs \u2193 ("down", angleDeg:90, fy<0) vs \u2192 ("right", angleDeg:0, fx>0) vs \u2190 ("left", angleDeg:180, fx<0). NEVER flip \u2191 and \u2193!
-   - DISTRIBUTED LOAD DIRECTIONS: Vertical downward loads use direction:"down" (\u2193); horizontal leftward wind loads use direction:"left" (\u2190); horizontal rightward wind loads use direction:"right" (\u2192); upward UDLs use direction:"up" (\u2191).
-   - CONCENTRATED MOMENT ARCS (CW / CCW): Any curved kN\xB7m arrow goes in "momentLoads" (or nodalLoads.mz) negative for CLOCKWISE, positive for COUNTER-CLOCKWISE. Members carrying mid-span loads/moments must use memberType="beam" or "column".
+` : ""}CRITICAL CHECKLIST:
+1. GAPS, JOINTS & BAY BRACING: Preserve open gaps between towers; connect every RED circle isolated joint; span 1 bay per diagonal without crossing floor bars; match single "/" or "\\" vs double "X" braces.
+2. DIMENSIONS & ELEVATIONS: Match Image 1 dimension chains (e.g. 2@2m=4m, 3@2m=6m, 7@2m=14m) and exact support elevations.
+3. SUPPORTS & LOADS: Match pin vs roller vs fixed; place joint/divider arrows in "nodalLoads" (NOT mid-span pointLoads); verify \u2191 ("up",-90\xB0,fy>0) vs \u2193 ("down",90\xB0,fy<0) vs \u2192/\u2190; put curved kN\xB7m arcs in "momentLoads" (-CW, +CCW); include all UDL "distributedLoads" ("down","up","left","right").
 
 Previous nodes (${finalClean.cleanNodes.length}): ${JSON.stringify(
           finalClean.cleanNodes.map((n) => ({ id: n.id, label: n.label, x: n.x, y: n.y, support: n.support }))
@@ -3632,13 +3614,14 @@ Previous pointLoads (${finalClean.cleanPointLoads.length}): ${JSON.stringify(fin
 Previous distributedLoads (${finalClean.cleanDistLoads.length}): ${JSON.stringify(finalClean.cleanDistLoads)}
 Previous momentLoads (${finalClean.cleanMomentLoads.length}): ${JSON.stringify(finalClean.cleanMomentLoads)}
 
-Return the corrected 100% geometrically and load-accurate JSON model matching Image 1 with zero missing bars or inverted load arrows.`;
+Return the corrected 100% geometrically and load-accurate JSON model matching Image 1.`;
         try {
           const repairParts = wireframePart ? [parts[0], wireframePart, { text: repairPrompt }] : [parts[0], { text: repairPrompt }];
           const repairThinkingLevel = pass === 2 && bestAudit.issues.length === 0 ? "LOW" : "MEDIUM";
           const { result: responseNext, modelUsed: modelUsedNext } = await runWithModelFallbackAndRetry(
-            (modelName) => generateWithActiveTransport({
+            (modelName, apiKey) => generateWithActiveTransport({
               model: modelName,
+              apiKey,
               contents: { parts: repairParts },
               config: {
                 thinkingConfig: { thinkingLevel: repairThinkingLevel },

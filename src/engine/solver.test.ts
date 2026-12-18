@@ -662,4 +662,52 @@ test('AI recognize deduplicates overlapping collinear spanning members and remap
   assert.equal(outDists.length, 2, 'UDL across AC should remap cleanly across both sub-spans AB and BC');
 });
 
+test('AI chat rotates cleanly to backup GEMINI_API_KEYS when a key hits 429 rate limit', async () => {
+  const { handleAiChat, setGeminiTransport } = await import('../../server/aiHandlers');
+  const prevKeys = process.env.GEMINI_API_KEYS;
+  process.env.GEMINI_API_KEYS = 'key_primary_limited, key_backup_healthy';
+
+  const keysTried: string[] = [];
+  setGeminiTransport(async ({ apiKey }) => {
+    keysTried.push(apiKey || 'none');
+    if (apiKey === 'key_primary_limited') {
+      const err = new Error('RESOURCE_EXHAUSTED') as Error & { status?: number };
+      err.status = 429;
+      throw err;
+    }
+    return { text: 'Reaksi tumpuan berhasil dihitung dari kunci cadangan.' };
+  });
+
+  let statusCode = 0;
+  let body: Record<string, unknown> = {};
+  try {
+    await handleAiChat(
+      {
+        method: 'POST',
+        body: {
+          message: 'Jelaskan reaksi A',
+          modelSummary: 'Balok AB 6m',
+          solverContext: 'RAy=15 kN',
+        },
+      },
+      {
+        status(code: number) {
+          statusCode = code;
+          return this;
+        },
+        json(payload: unknown) {
+          body = payload as Record<string, unknown>;
+        },
+      }
+    );
+  } finally {
+    setGeminiTransport(null);
+    if (prevKeys === undefined) delete process.env.GEMINI_API_KEYS;
+    else process.env.GEMINI_API_KEYS = prevKeys;
+  }
+
+  assert.equal(statusCode, 200);
+  assert.ok(keysTried.includes('key_backup_healthy'));
+  assert.ok(String(body.reply).includes('kunci cadangan'));
+});
 

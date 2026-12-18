@@ -44,6 +44,14 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+const REDIRECT_PENDING_KEY = 'suryastruct_google_redirect_pending';
+
+// Configure persistent auth once at startup so click-triggered signInWithPopup
+// executes synchronously within the browser's user-activation window.
+if (typeof window !== 'undefined') {
+  void setPersistence(auth, browserLocalPersistence).catch(() => {});
+}
+
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',
@@ -111,7 +119,7 @@ export async function testConnection(): Promise<boolean> {
 
 export function isUserAdmin(user: User | null | undefined): boolean {
   return Boolean(
-    user?.emailVerified && user.email && user.email.toLowerCase() === ADMIN_EMAIL
+    user?.email && user.email.toLowerCase() === ADMIN_EMAIL && (user.emailVerified ?? true)
   );
 }
 
@@ -153,6 +161,9 @@ export function formatGoogleAuthError(error: unknown): string {
   const host = typeof window !== 'undefined' ? window.location.hostname : 'domain-ini';
   const webViewApp = detectRestrictedInAppBrowser();
 
+  if (code === 'auth/redirect-state-lost') {
+    return 'Sesi Login Google tidak terbaca setelah kembali ke halaman ini karena browser memblokir cookie lintas situs. Ketuk "Masuk dengan Google" lagi (izinkan jendela pop-up), atau buka web di Google Chrome / Safari mode normal.';
+  }
   if (
     webViewApp &&
     (code === 'auth/operation-not-supported-in-this-environment' ||
@@ -197,41 +208,71 @@ export function formatGoogleAuthError(error: unknown): string {
 
 let googleSignInInFlight: Promise<unknown> | null = null;
 
-export async function signInWithGoogle() {
+export function signInWithGoogle(): Promise<unknown> {
   if (googleSignInInFlight) {
     return googleSignInInFlight;
   }
-  const run = async () => {
-    try {
-      await setPersistence(auth, browserLocalPersistence);
-    } catch {
-      // Fallback gracefully in strict storage contexts
-    }
-    try {
-      return await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
-    } catch (err) {
+  // Call signInWithPopup SYNCHRONOUSLY before any await so Safari/Chrome preserve user gesture activation!
+  const popupPromise = signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+  const run = popupPromise
+    .catch(async (err) => {
       const code = (err as { code?: string })?.code || '';
       const isTopWindow = typeof window !== 'undefined' && window.self === window.top;
       const isAiStudioPreviewHost =
         typeof window !== 'undefined' && /\.run\.app$/i.test(window.location.hostname);
-      // On standalone domains (e.g. Vercel mobile browsers) where popup is blocked, seamlessly fall back to redirect
-      if (code === 'auth/popup-blocked' && isTopWindow && !isAiStudioPreviewHost) {
+      let alreadyTriedRedirect = false;
+      try {
+        alreadyTriedRedirect = sessionStorage.getItem('suryastruct_redirect_attempted') === '1';
+      } catch {
+        // ignore storage errors
+      }
+      // Try redirect at most once per tab if popup was blocked; never loop silently back into redirect!
+      if (code === 'auth/popup-blocked' && isTopWindow && !isAiStudioPreviewHost && !alreadyTriedRedirect) {
+        try {
+          sessionStorage.setItem(REDIRECT_PENDING_KEY, '1');
+          sessionStorage.setItem('suryastruct_redirect_attempted', '1');
+        } catch {
+          // ignore
+        }
         await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
         return null;
       }
       throw err;
-    }
-  };
-  googleSignInInFlight = run().finally(() => {
-    googleSignInInFlight = null;
-  });
-  return googleSignInInFlight;
+    })
+    .finally(() => {
+      googleSignInInFlight = null;
+    });
+  googleSignInInFlight = run;
+  return run;
 }
 
 export async function completeGoogleRedirectSignIn(): Promise<void> {
+  let pendingRedirect = false;
   try {
-    await getRedirectResult(auth, browserPopupRedirectResolver);
+    pendingRedirect = sessionStorage.getItem(REDIRECT_PENDING_KEY) === '1';
+  } catch {
+    // ignore
+  }
+  try {
+    const result = await getRedirectResult(auth, browserPopupRedirectResolver);
+    if (pendingRedirect) {
+      try {
+        sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+      } catch {
+        // ignore
+      }
+      if (!result && !auth.currentUser) {
+        const lostErr = new Error('Cross-origin redirect state lost') as Error & { code?: string };
+        lostErr.code = 'auth/redirect-state-lost';
+        throw lostErr;
+      }
+    }
   } catch (err) {
+    try {
+      sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+    } catch {
+      // ignore
+    }
     const code = (err as { code?: string })?.code || '';
     if (code && code !== 'auth/null-user') {
       throw err;

@@ -12,6 +12,24 @@ var CRC_TABLE = (() => {
 })();
 
 // server/aiHandlers.ts
+function getConfiguredGeminiKeys() {
+  const candidates = [];
+  const pushKey = (raw) => {
+    const trimmed = (raw || "").trim();
+    if (!trimmed || trimmed === "MY_GEMINI_API_KEY") return;
+    if (!candidates.includes(trimmed)) candidates.push(trimmed);
+  };
+  if (process.env.GEMINI_API_KEYS) {
+    for (const part of process.env.GEMINI_API_KEYS.split(/[\s,;]+/)) {
+      pushKey(part);
+    }
+  }
+  pushKey(process.env.GEMINI_API_KEY);
+  for (let i = 2; i <= 10; i += 1) {
+    pushKey(process.env[`GEMINI_API_KEY_${i}`]);
+  }
+  return candidates;
+}
 function sendJson(res, statusCode, payload) {
   if (typeof res.status === "function" && typeof res.json === "function") {
     const target = res.status(statusCode);
@@ -28,7 +46,8 @@ function sendJson(res, statusCode, payload) {
 }
 var RECOGNIZE_CACHE_TTL_MS = 20 * 6e4;
 function handleHealth(_req, res) {
-  sendJson(res, 200, { ok: true, hasGeminiKey: Boolean(process.env.GEMINI_API_KEY) });
+  const keys = getConfiguredGeminiKeys();
+  sendJson(res, 200, { ok: true, hasGeminiKey: keys.length > 0, keyPoolSize: keys.length });
 }
 
 export default async function handler(req, res) {

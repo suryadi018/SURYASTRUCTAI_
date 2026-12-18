@@ -13,6 +13,24 @@ var CRC_TABLE = (() => {
 
 // server/aiHandlers.ts
 var customGenerateFn = null;
+function getConfiguredGeminiKeys() {
+  const candidates = [];
+  const pushKey = (raw) => {
+    const trimmed = (raw || "").trim();
+    if (!trimmed || trimmed === "MY_GEMINI_API_KEY") return;
+    if (!candidates.includes(trimmed)) candidates.push(trimmed);
+  };
+  if (process.env.GEMINI_API_KEYS) {
+    for (const part of process.env.GEMINI_API_KEYS.split(/[\s,;]+/)) {
+      pushKey(part);
+    }
+  }
+  pushKey(process.env.GEMINI_API_KEY);
+  for (let i = 2; i <= 10; i += 1) {
+    pushKey(process.env[`GEMINI_API_KEY_${i}`]);
+  }
+  return candidates;
+}
 function sendJson(res, statusCode, payload) {
   if (typeof res.status === "function" && typeof res.json === "function") {
     const target = res.status(statusCode);
@@ -57,7 +75,7 @@ async function readJsonBody(req) {
   return JSON.parse(raw);
 }
 async function callGeminiRest(params) {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = params.apiKey || getConfiguredGeminiKeys()[0];
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not configured in the server environment.");
   }
@@ -93,7 +111,7 @@ async function callGeminiRest(params) {
       },
       body: JSON.stringify(body),
       signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(
-        process.env.VERCEL ? params.model === PRIMARY_MODEL ? 1e4 : 2e4 : params.model === PRIMARY_MODEL ? 12e3 : 24e3
+        process.env.VERCEL ? params.model === PRIMARY_MODEL ? 14e3 : 2e4 : params.model === PRIMARY_MODEL ? 16e3 : 24e3
       ) : void 0
     });
     const rawText2 = await response.text();
@@ -122,17 +140,23 @@ async function callGeminiRest(params) {
   return { text };
 }
 function generateWithActiveTransport(params) {
-  if (!process.env.GEMINI_API_KEY) {
+  const keys = getConfiguredGeminiKeys();
+  if (keys.length === 0 && !customGenerateFn) {
     return Promise.reject(new Error("GEMINI_API_KEY is not configured in the server environment."));
   }
   if (customGenerateFn) {
-    return customGenerateFn(params);
+    return customGenerateFn({
+      ...params,
+      apiKey: params.apiKey || keys[0]
+    });
   }
   return callGeminiRest(params);
 }
 var PRIMARY_MODEL = "gemini-4-hydrogen";
 var FALLBACK_MODEL = "gemini-3.5-flash-lite";
 var primaryCooldownUntil = 0;
+var keyCooldownUntil = /* @__PURE__ */ new Map();
+var keyRotationCursor = 0;
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -195,32 +219,40 @@ function parseGeminiError(err) {
     message: innerMessage || "Terjadi kendala saat memproses permintaan AI."
   };
 }
+function pickOrderedKeys() {
+  const keys = getConfiguredGeminiKeys();
+  if (keys.length <= 1) return keys;
+  const startIdx = keyRotationCursor % keys.length;
+  keyRotationCursor = (keyRotationCursor + 1) % keys.length;
+  const rotated = [...keys.slice(startIdx), ...keys.slice(0, startIdx)];
+  const now = Date.now();
+  const healthy = rotated.filter((k) => now >= (keyCooldownUntil.get(k) ?? 0));
+  const cooled = rotated.filter((k) => now < (keyCooldownUntil.get(k) ?? 0));
+  return [...healthy, ...cooled];
+}
 async function runWithModelFallbackAndRetry(operation, preferredModel, deadlineMs = Date.now() + 45e3) {
   const now = Date.now();
   const primaryActive = now >= primaryCooldownUntil && preferredModel !== FALLBACK_MODEL;
-  const plan = primaryActive ? [
-    { model: PRIMARY_MODEL, waitBeforeMs: 0 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 0 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 700 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 1400 }
-  ] : [
-    { model: FALLBACK_MODEL, waitBeforeMs: 0 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 700 },
-    { model: FALLBACK_MODEL, waitBeforeMs: 1400 },
-    { model: PRIMARY_MODEL, waitBeforeMs: 700 }
-  ];
+  const orderedKeys = pickOrderedKeys();
+  const keyPool = orderedKeys.length > 0 ? orderedKeys : [void 0];
+  const baseModels = primaryActive ? [PRIMARY_MODEL, FALLBACK_MODEL] : [FALLBACK_MODEL, PRIMARY_MODEL];
+  const attempts = [];
+  for (const model of baseModels) {
+    for (const apiKey of keyPool) {
+      attempts.push({ model, apiKey, waitBeforeMs: 0 });
+    }
+  }
+  attempts.push({ model: FALLBACK_MODEL, apiKey: keyPool[0], waitBeforeMs: 900 });
   const exhaustedModels = /* @__PURE__ */ new Set();
+  const exhaustedKeyModels = /* @__PURE__ */ new Set();
   let lastErr;
   let lastWasImmediateSkip = false;
   let timeoutRetries = 0;
-  let fallback429Retries = 0;
-  for (const step of plan) {
-    if (exhaustedModels.has(step.model)) {
-      continue;
-    }
-    if (Date.now() >= deadlineMs && lastErr) {
-      break;
-    }
+  for (const step of attempts) {
+    const kmKey = `${step.model}::${step.apiKey || "default"}`;
+    if (exhaustedModels.has(step.model)) continue;
+    if (step.waitBeforeMs === 0 && exhaustedKeyModels.has(kmKey)) continue;
+    if (Date.now() >= deadlineMs && lastErr) break;
     if (step.waitBeforeMs > 0 && !lastWasImmediateSkip) {
       const remaining = deadlineMs - Date.now();
       if (remaining <= 200 && lastErr) break;
@@ -229,7 +261,7 @@ async function runWithModelFallbackAndRetry(operation, preferredModel, deadlineM
     }
     lastWasImmediateSkip = false;
     try {
-      const result = await operation(step.model);
+      const result = await operation(step.model, step.apiKey);
       return { result, modelUsed: step.model };
     } catch (err) {
       lastErr = err;
@@ -239,35 +271,39 @@ async function runWithModelFallbackAndRetry(operation, preferredModel, deadlineM
         lastWasImmediateSkip = true;
         if (step.model === PRIMARY_MODEL) primaryCooldownUntil = Date.now() + 3e5;
       } else if (parsed.code === 429) {
-        if (step.model === PRIMARY_MODEL) {
-          primaryCooldownUntil = Date.now() + 3e5;
-          exhaustedModels.add(PRIMARY_MODEL);
-          lastWasImmediateSkip = true;
-        } else {
-          fallback429Retries += 1;
-          if (fallback429Retries >= 2) {
-            break;
-          }
-          await sleep(Math.min(1800, Math.max(0, deadlineMs - Date.now() - 500)));
-          lastWasImmediateSkip = true;
+        exhaustedKeyModels.add(kmKey);
+        if (step.apiKey) {
+          keyCooldownUntil.set(step.apiKey, Date.now() + 65e3);
         }
+        if (step.model === PRIMARY_MODEL && keyPool.length <= 1) {
+          primaryCooldownUntil = Date.now() + 18e4;
+          exhaustedModels.add(PRIMARY_MODEL);
+        }
+        lastWasImmediateSkip = true;
+      } else if (parsed.code === 403 || parsed.code === 400) {
+        exhaustedKeyModels.add(kmKey);
+        if (step.apiKey && parsed.code === 403) {
+          keyCooldownUntil.set(step.apiKey, Date.now() + 3e5);
+        }
+        const hasAnotherKey = keyPool.some((k) => k !== step.apiKey && !exhaustedKeyModels.has(`${step.model}::${k || "default"}`));
+        if (!parsed.retryable && !hasAnotherKey) {
+          throw err;
+        }
+        lastWasImmediateSkip = true;
       } else if (parsed.code === 504) {
         timeoutRetries += 1;
         if (step.model === PRIMARY_MODEL) {
-          primaryCooldownUntil = Date.now() + 18e4;
+          primaryCooldownUntil = Date.now() + 12e4;
           exhaustedModels.add(PRIMARY_MODEL);
           lastWasImmediateSkip = true;
         } else if (timeoutRetries >= 2) {
           break;
         }
       } else if (step.model === PRIMARY_MODEL && parsed.retryable) {
-        primaryCooldownUntil = Date.now() + 24e4;
+        primaryCooldownUntil = Date.now() + 18e4;
         lastWasImmediateSkip = true;
       }
-      if (!parsed.retryable) {
-        throw err;
-      }
-      console.warn(`Gemini transient failure on ${step.model} (code ${parsed.code}), switching/retrying...`);
+      console.warn(`Gemini attempt failed on ${step.model} (code ${parsed.code}), rotating key/model...`);
     }
   }
   throw lastErr;
@@ -299,14 +335,16 @@ VERIFIED COMPUTATIONAL SOLVER RESULTS:
 ${solverContext}`;
     const historyText = (history || []).slice(-8).map((h) => `${h.role === "user" ? "Mahasiswa" : "Tutor"}: ${h.text}`).join("\n");
     const { result: response } = await runWithModelFallbackAndRetry(
-      (modelName) => generateWithActiveTransport({
+      (modelName, apiKey) => generateWithActiveTransport({
         model: modelName,
+        apiKey,
         contents: `${historyText ? `Riwayat percakapan:
 ${historyText}
 
 ` : ""}Pertanyaan mahasiswa: ${message}`,
         config: {
-          systemInstruction
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: "LOW" }
         }
       })
     );

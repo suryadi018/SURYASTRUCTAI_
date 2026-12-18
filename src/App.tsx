@@ -203,6 +203,7 @@ export default function App() {
 
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [authRedirectError, setAuthRedirectError] = useState<string | null>(null);
   const [subscription, setSubscription] = useState<UserSubscriptionRecord | null>(null);
   const [subscriptionLoading, setSubscriptionLoading] = useState(false);
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
@@ -234,20 +235,25 @@ export default function App() {
 
   // Firebase Auth, Cloud Profile & Cross-Device History Bootstrap
   useEffect(() => {
+    let mounted = true;
+    let redirectDone = false;
+    let latestAuthResolved = false;
+    let pendingUser: User | null = null;
+
     void testConnection();
-    completeGoogleRedirectSignIn().catch((err) => {
-      showToast(formatGoogleAuthError(err));
-    });
-    const unsub = onAuthStateChanged(auth, async (u) => {
+
+    const applyAuthUser = async (u: User | null) => {
+      if (!mounted) return;
       setUser(u);
       setAuthReady(true);
       if (u) {
+        setAuthRedirectError(null);
         setSubscriptionLoading(true);
         // Ensure auth ID token is ready before initial Firestore operations on mobile/slow networks
         await u.getIdToken().catch(() => {});
         try {
           const remoteId = await syncUserProfileOnLogin(u);
-          if (remoteId) {
+          if (remoteId && mounted) {
             setIdentity((prev) => {
               const merged = {
                 ...prev,
@@ -271,6 +277,7 @@ export default function App() {
             listUserProjects(u.uid),
             listUserReports(u.uid),
           ]);
+          if (!mounted) return;
           setProjects(remoteProjs);
           setReports(remoteReports);
           try {
@@ -289,8 +296,48 @@ export default function App() {
         setProjects([]);
         setReports([]);
       }
+    };
+
+    const redirectTimeout = window.setTimeout(() => {
+      if (!redirectDone) {
+        redirectDone = true;
+        if (latestAuthResolved) {
+          void applyAuthUser(pendingUser);
+        }
+      }
+    }, 3500);
+
+    void completeGoogleRedirectSignIn()
+      .catch((err) => {
+        if (!mounted) return;
+        const msg = formatGoogleAuthError(err);
+        setAuthRedirectError(msg);
+        showToast(msg);
+      })
+      .finally(() => {
+        window.clearTimeout(redirectTimeout);
+        if (!redirectDone) {
+          redirectDone = true;
+          if (latestAuthResolved) {
+            void applyAuthUser(pendingUser);
+          }
+        }
+      });
+
+    const unsub = onAuthStateChanged(auth, (u) => {
+      latestAuthResolved = true;
+      pendingUser = u;
+      if (redirectDone || u !== null) {
+        redirectDone = true;
+        void applyAuthUser(u);
+      }
     });
-    return unsub;
+
+    return () => {
+      mounted = false;
+      window.clearTimeout(redirectTimeout);
+      unsub();
+    };
   }, []);
 
   // Live Subscription Listener (automatically unlocks the instant Admin approves DANA payment)
@@ -299,7 +346,7 @@ export default function App() {
     setSubscriptionLoading(true);
     const safetyTimeoutId = window.setTimeout(() => {
       setSubscriptionLoading(false);
-    }, 9000);
+    }, 4500);
     const unsubSub = subscribeUserSubscription(
       user.uid,
       (sub) => {
@@ -502,6 +549,8 @@ export default function App() {
           isAdmin={adminMode}
           isTrialExpired={isTrialExpired}
           trialDaysLeft={trialDaysLeft}
+          externalAuthError={authRedirectError}
+          onClearExternalAuthError={() => setAuthRedirectError(null)}
           onToast={showToast}
         />
         {toastMsg && (

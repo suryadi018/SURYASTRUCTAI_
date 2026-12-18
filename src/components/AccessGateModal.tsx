@@ -42,6 +42,8 @@ interface AccessGateModalProps {
   trialDaysLeft: number;
   isUpgradeModalOnly?: boolean;
   onCloseUpgradeModal?: () => void;
+  externalAuthError?: string | null;
+  onClearExternalAuthError?: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -55,10 +57,13 @@ export function AccessGateModal({
   trialDaysLeft,
   isUpgradeModalOnly = false,
   onCloseUpgradeModal,
+  externalAuthError = null,
+  onClearExternalAuthError,
   onToast,
 }: AccessGateModalProps) {
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const visibleAuthError = authError || externalAuthError;
   const [startingTrial, setStartingTrial] = useState(false);
 
   const [senderName, setSenderName] = useState('');
@@ -102,6 +107,7 @@ export function AccessGateModal({
   const handleGoogleSignIn = async () => {
     setSigningIn(true);
     setAuthError(null);
+    onClearExternalAuthError?.();
     try {
       await signInWithGoogle();
     } catch (err) {
@@ -299,11 +305,11 @@ export function AccessGateModal({
                 <span>{signingIn ? 'Membuka Google Login...' : 'Masuk dengan Google (Wajib)'}</span>
               </button>
 
-              {authError && (
+              {visibleAuthError && (
                 <div className="p-3.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs text-rose-200 space-y-2 leading-relaxed">
                   <div className="flex items-start gap-2.5">
                     <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                    <span>{authError}</span>
+                    <span>{visibleAuthError}</span>
                   </div>
                   <div className="flex flex-wrap gap-2 pl-6">
                     <button
