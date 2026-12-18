@@ -35,6 +35,7 @@ import {
   completeGoogleRedirectSignIn,
   deleteUserProject,
   formatGoogleAuthError,
+  formatTrialRemaining,
   isUserAdmin,
   listUserProjects,
   listUserReports,
@@ -206,7 +207,9 @@ export default function App() {
   const [authRedirectError, setAuthRedirectError] = useState<string | null>(null);
   const [subscription, setSubscription] = useState<UserSubscriptionRecord | null>(null);
   const [subscriptionLoading, setSubscriptionLoading] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const wasTrialActiveRef = React.useRef(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [waCategory, setWaCategory] = useState<string>('Kendala Teknis / Bug');
   const [waNote, setWaNote] = useState<string>('');
@@ -369,6 +372,27 @@ export default function App() {
     };
   }, [authReady, user]);
 
+  // Live 1-hour trial ticker & wake-from-sleep expiry enforcement
+  useEffect(() => {
+    if (subscription?.plan !== 'trial' || !subscription.trialExpiresAtMs) return;
+    const syncNow = () => setNowMs(Date.now());
+    syncNow();
+    const intervalId = window.setInterval(syncNow, 1000);
+    const remainingMs = subscription.trialExpiresAtMs - Date.now();
+    const expiryTimeoutId =
+      remainingMs > 0
+        ? window.setTimeout(syncNow, Math.min(remainingMs + 50, 2_147_483_647))
+        : null;
+    window.addEventListener('focus', syncNow);
+    document.addEventListener('visibilitychange', syncNow);
+    return () => {
+      window.clearInterval(intervalId);
+      if (expiryTimeoutId !== null) window.clearTimeout(expiryTimeoutId);
+      window.removeEventListener('focus', syncNow);
+      document.removeEventListener('visibilitychange', syncNow);
+    };
+  }, [subscription?.plan, subscription?.trialExpiresAtMs]);
+
   // Deterministic live computational solver
   const result = useMemo(() => solveStructure(model), [model]);
 
@@ -508,18 +532,35 @@ export default function App() {
   };
 
   const adminMode = isUserAdmin(user);
-  const nowMs = Date.now();
   const isTrialActive =
     subscription?.plan === 'trial' &&
     Boolean(subscription.trialExpiresAtMs && nowMs < subscription.trialExpiresAtMs);
   const isTrialExpired =
     subscription?.plan === 'trial' &&
     Boolean(subscription.trialExpiresAtMs && nowMs >= subscription.trialExpiresAtMs);
-  const trialDaysLeft = subscription?.trialExpiresAtMs
-    ? Math.max(0, Math.ceil((subscription.trialExpiresAtMs - nowMs) / 86_400_000))
+  const trialRemainingMs = subscription?.trialExpiresAtMs
+    ? Math.max(0, subscription.trialExpiresAtMs - nowMs)
     : 0;
+  const trialRemainingLabel =
+    subscription?.plan === 'trial'
+      ? formatTrialRemaining(subscription.trialExpiresAtMs, nowMs)
+      : '00m 00d';
   const isLifetimeActive = adminMode || subscription?.plan === 'lifetime';
   const hasWorkspaceAccess = Boolean(user && (isLifetimeActive || isTrialActive));
+
+  useEffect(() => {
+    if (isTrialActive && !isLifetimeActive) {
+      wasTrialActiveRef.current = true;
+    } else if (isTrialExpired && !isLifetimeActive && wasTrialActiveRef.current) {
+      wasTrialActiveRef.current = false;
+      setMobileMenuOpen(false);
+      setShowUpgradeModal(false);
+      setActiveNav('dashboard');
+      showToast('Masa trial 1 jam telah habis. Anda keluar otomatis — silakan bayar langganan sekali bayar Rp 15.000.');
+    } else if (!user || isLifetimeActive) {
+      wasTrialActiveRef.current = false;
+    }
+  }, [user, isTrialActive, isTrialExpired, isLifetimeActive]);
 
   const navItems: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -548,7 +589,7 @@ export default function App() {
           subscriptionLoading={subscriptionLoading}
           isAdmin={adminMode}
           isTrialExpired={isTrialExpired}
-          trialDaysLeft={trialDaysLeft}
+          trialRemainingLabel={trialRemainingLabel}
           externalAuthError={authRedirectError}
           onClearExternalAuthError={() => setAuthRedirectError(null)}
           onToast={showToast}
@@ -573,7 +614,7 @@ export default function App() {
           subscriptionLoading={subscriptionLoading}
           isAdmin={adminMode}
           isTrialExpired={isTrialExpired}
-          trialDaysLeft={trialDaysLeft}
+          trialRemainingLabel={trialRemainingLabel}
           isUpgradeModalOnly
           onCloseUpgradeModal={() => setShowUpgradeModal(false)}
           onToast={showToast}
@@ -635,14 +676,18 @@ export default function App() {
                     <p className="text-xs font-semibold truncate">{user.displayName || user.email}</p>
                     <p
                       className={`text-[11px] font-medium truncate ${
-                        isLifetimeActive ? 'text-emerald-500' : 'text-cyan-500'
+                        isLifetimeActive
+                          ? 'text-emerald-500'
+                          : trialRemainingMs <= 5 * 60 * 1000
+                            ? 'text-amber-400 font-mono'
+                            : 'text-cyan-500 font-mono'
                       }`}
                     >
                       {adminMode
                         ? 'Admin · Akses Selamanya'
                         : isLifetimeActive
                           ? 'Selamanya Aktif · Cloud Sync'
-                          : `Trial: Sisa ${trialDaysLeft} Hari`}
+                          : `Trial: Sisa ${trialRemainingLabel}`}
                     </p>
                   </div>
                   <button
@@ -737,14 +782,18 @@ export default function App() {
                       <p className="text-xs font-semibold truncate">{user.displayName || user.email}</p>
                       <p
                         className={`text-[11px] font-medium truncate ${
-                          isLifetimeActive ? 'text-emerald-500' : 'text-cyan-500'
+                          isLifetimeActive
+                            ? 'text-emerald-500'
+                            : trialRemainingMs <= 5 * 60 * 1000
+                              ? 'text-amber-400 font-mono'
+                              : 'text-cyan-500 font-mono'
                         }`}
                       >
                         {adminMode
                           ? 'Admin · Akses Selamanya'
                           : isLifetimeActive
                             ? 'Selamanya Aktif'
-                            : `Trial: Sisa ${trialDaysLeft} Hari`}
+                            : `Trial: Sisa ${trialRemainingLabel}`}
                       </p>
                     </div>
                     <button

@@ -16,6 +16,7 @@ import {
   adminListPaymentRequests,
   adminListSubscriptions,
   adminRejectPaymentRequest,
+  formatTrialRemaining,
   type ActivationCodeRecord,
   type DanaPaymentRequestRecord,
   type User,
@@ -278,7 +279,9 @@ export function AdminBillingPanel({ adminUser, onToast }: AdminBillingPanelProps
               >
                 {s.plan === 'lifetime'
                   ? 'SELAMANYA'
-                  : `TRIAL (${s.trialExpiresAtMs ? Math.max(0, Math.ceil((s.trialExpiresAtMs - Date.now()) / 86400000)) : 0} hari sisa)`}
+                  : s.trialExpiresAtMs && s.trialExpiresAtMs > Date.now()
+                    ? `TRIAL (${formatTrialRemaining(s.trialExpiresAtMs, Date.now())} sisa)`
+                    : 'TRIAL HABIS'}
               </span>
             </div>
           ))}

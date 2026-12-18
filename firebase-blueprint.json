@@ -167,7 +167,7 @@
     },
     "UserSubscription": {
       "title": "UserSubscription",
-      "description": "User access tier: 5-day free trial or Rp 15.000 lifetime membership via DANA",
+      "description": "User access tier: 1-hour free trial or Rp 15.000 lifetime membership via DANA",
       "type": "object",
       "properties": {
         "uid": {
@@ -190,6 +190,9 @@
           "format": "date-time"
         },
         "trialDays": {
+          "type": "number"
+        },
+        "trialMinutes": {
           "type": "number"
         },
         "lifetimeActivatedAt": {

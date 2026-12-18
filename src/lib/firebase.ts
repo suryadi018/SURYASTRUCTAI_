@@ -36,7 +36,8 @@ import type { StructuralModel, AnalysisSummary, StudentIdentity } from '../engin
 export const ADMIN_EMAIL = 'storyysuryaaaa12@gmail.com';
 export const DANA_NUMBER = '085242394989';
 export const LIFETIME_PRICE_IDR = 15000;
-export const TRIAL_DURATION_DAYS = 5;
+export const TRIAL_DURATION_MINUTES = 60;
+export const TRIAL_DURATION_MS = TRIAL_DURATION_MINUTES * 60 * 1000;
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -316,6 +317,7 @@ export interface UserSubscriptionRecord {
   plan: 'trial' | 'lifetime';
   trialStartedAtMs?: number;
   trialExpiresAtMs?: number;
+  trialMinutes?: number;
   trialDays?: number;
   lifetimeActivatedAt?: string;
   danaNumberPaid?: string;
@@ -323,6 +325,18 @@ export interface UserSubscriptionRecord {
   approvedBy?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export function formatTrialRemaining(expiresAtMs: number | undefined, nowMs: number): string {
+  if (!expiresAtMs) return '00:00';
+  const remainingSec = Math.max(0, Math.ceil((expiresAtMs - nowMs) / 1000));
+  const hours = Math.floor(remainingSec / 3600);
+  const mins = Math.floor((remainingSec % 3600) / 60);
+  const secs = remainingSec % 60;
+  if (hours > 0) {
+    return `${hours}j ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}d`;
+  }
+  return `${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}d`;
 }
 
 export interface DanaPaymentRequestRecord {
@@ -662,9 +676,13 @@ function mapSubscriptionSnap(
   data: Record<string, unknown>
 ): UserSubscriptionRecord {
   const trialStartedAtMs = toMillis(data.trialStartedAt);
-  const trialDays = typeof data.trialDays === 'number' ? data.trialDays : TRIAL_DURATION_DAYS;
+  const trialMinutes =
+    typeof data.trialMinutes === 'number'
+      ? Math.max(1, Math.min(data.trialMinutes, TRIAL_DURATION_MINUTES))
+      : TRIAL_DURATION_MINUTES;
+  const trialDays = typeof data.trialDays === 'number' ? data.trialDays : undefined;
   const trialExpiresAtMs = trialStartedAtMs
-    ? trialStartedAtMs + trialDays * 24 * 60 * 60 * 1000
+    ? trialStartedAtMs + trialMinutes * 60 * 1000
     : undefined;
   return {
     uid,
@@ -672,6 +690,7 @@ function mapSubscriptionSnap(
     plan: data.plan === 'lifetime' ? 'lifetime' : 'trial',
     trialStartedAtMs,
     trialExpiresAtMs,
+    trialMinutes,
     trialDays,
     lifetimeActivatedAt: data.lifetimeActivatedAt ? formatTs(data.lifetimeActivatedAt) : undefined,
     danaNumberPaid: data.danaNumberPaid ? String(data.danaNumberPaid) : undefined,
@@ -708,7 +727,7 @@ export function subscribeUserSubscription(
   );
 }
 
-export async function startFiveDayTrial(user: User): Promise<UserSubscriptionRecord> {
+export async function startOneHourTrial(user: User): Promise<UserSubscriptionRecord> {
   const path = `subscriptions/${user.uid}`;
   try {
     const ref = doc(db, 'subscriptions', user.uid);
@@ -721,7 +740,7 @@ export async function startFiveDayTrial(user: User): Promise<UserSubscriptionRec
       email: (user.email || 'user@example.com').slice(0, 256),
       plan: 'trial',
       trialStartedAt: serverTimestamp(),
-      trialDays: TRIAL_DURATION_DAYS,
+      trialMinutes: TRIAL_DURATION_MINUTES,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -735,8 +754,8 @@ export async function startFiveDayTrial(user: User): Promise<UserSubscriptionRec
       email: user.email || '',
       plan: 'trial',
       trialStartedAtMs: now,
-      trialExpiresAtMs: now + TRIAL_DURATION_DAYS * 24 * 60 * 60 * 1000,
-      trialDays: TRIAL_DURATION_DAYS,
+      trialExpiresAtMs: now + TRIAL_DURATION_MS,
+      trialMinutes: TRIAL_DURATION_MINUTES,
       createdAt: new Date(now).toISOString(),
       updatedAt: new Date(now).toISOString(),
     };

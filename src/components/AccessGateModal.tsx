@@ -16,7 +16,6 @@ import {
 import {
   DANA_NUMBER,
   LIFETIME_PRICE_IDR,
-  TRIAL_DURATION_DAYS,
   computeUniqueCode,
   detectRestrictedInAppBrowser,
   formatFirestoreUserMessage,
@@ -25,7 +24,7 @@ import {
   redeemActivationCode,
   signInWithGoogle,
   signOutUser,
-  startFiveDayTrial,
+  startOneHourTrial,
   submitDanaPaymentRequest,
   type DanaPaymentRequestRecord,
   type User,
@@ -39,7 +38,7 @@ interface AccessGateModalProps {
   subscriptionLoading: boolean;
   isAdmin: boolean;
   isTrialExpired: boolean;
-  trialDaysLeft: number;
+  trialRemainingLabel: string;
   isUpgradeModalOnly?: boolean;
   onCloseUpgradeModal?: () => void;
   externalAuthError?: string | null;
@@ -54,7 +53,7 @@ export function AccessGateModal({
   subscriptionLoading,
   isAdmin,
   isTrialExpired,
-  trialDaysLeft,
+  trialRemainingLabel,
   isUpgradeModalOnly = false,
   onCloseUpgradeModal,
   externalAuthError = null,
@@ -122,11 +121,11 @@ export function AccessGateModal({
     setStartingTrial(true);
     setGateError(null);
     try {
-      await startFiveDayTrial(user);
-      onToast(`Trial gratis ${TRIAL_DURATION_DAYS} hari berhasil diaktifkan!`);
+      await startOneHourTrial(user);
+      onToast('Trial gratis 1 jam berhasil diaktifkan!');
     } catch (err) {
       setGateError(
-        formatFirestoreUserMessage(err, 'Gagal mengaktifkan trial 5 hari.')
+        formatFirestoreUserMessage(err, 'Gagal mengaktifkan trial 1 jam.')
       );
     } finally {
       setStartingTrial(false);
@@ -260,7 +259,7 @@ export function AccessGateModal({
                 <div className="flex items-start gap-2.5">
                   <Sparkles className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
                   <span>
-                    <strong className="text-white">Trial Gratis 5 Hari</strong> penuh untuk pengguna baru setelah login Google.
+                    <strong className="text-white">Trial Gratis 1 Jam</strong> penuh untuk pengguna baru setelah login Google (keluar otomatis saat waktu habis).
                   </span>
                 </div>
                 <div className="flex items-start gap-2.5">
@@ -409,13 +408,13 @@ export function AccessGateModal({
                 {isUpgradeModalOnly
                   ? 'Upgrade ke Akses Selamanya (Rp 15.000)'
                   : isTrialExpired
-                    ? 'Masa Trial Gratis 5 Hari Berakhir — Aktifkan Akses Selamanya'
+                    ? 'Masa Trial 1 Jam Berakhir — Aktifkan Akses Selamanya'
                     : 'Pilih Paket Akses SURYASTRUCT AI'}
               </h2>
               <p className="text-xs text-slate-400">
                 Login sebagai <span className="text-cyan-400 font-semibold">{user.email}</span>
                 {isUpgradeModalOnly && subscription?.plan === 'trial'
-                  ? ` · Sisa masa trial: ${trialDaysLeft} hari`
+                  ? ` · Sisa masa trial: ${trialRemainingLabel}`
                   : ''}
               </p>
             </div>
@@ -487,9 +486,23 @@ export function AccessGateModal({
             </div>
           )}
 
+          {isTrialExpired && !isUpgradeModalOnly && (
+            <div className="p-4 rounded-xl border border-rose-500/50 bg-rose-500/12 text-xs text-rose-100 flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-bold text-sm text-rose-200">
+                  Waktu Trial 1 Jam Telah Habis — Sesi Anda Keluar Otomatis
+                </p>
+                <p className="leading-relaxed text-rose-100/90">
+                  Masa percobaan gratis 1 jam untuk akun Google <span className="font-semibold text-white">{user.email}</span> sudah berakhir sehingga seluruh fitur AI &amp; analisis dikunci otomatis. Silakan selesaikan langganan sekali bayar <strong className="text-emerald-300">Rp 15.000 selamanya</strong> di bawah ini untuk membuka kembali semua fitur tanpa batas waktu.
+                </p>
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-            {/* Option 1: 5-Day Free Trial */}
-            {!isUpgradeModalOnly && (
+            {/* Option 1: 1-Hour Free Trial (hidden once expired so user focuses on one-time payment) */}
+            {!isUpgradeModalOnly && !isTrialExpired && (
               <div className="lg:col-span-5 p-5 rounded-xl border border-slate-800 bg-[#080D18] flex flex-col justify-between gap-4">
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
@@ -498,9 +511,9 @@ export function AccessGateModal({
                     </span>
                     <Clock className="w-4 h-4 text-cyan-400" />
                   </div>
-                  <h3 className="text-xl font-bold text-white">Trial Gratis 5 Hari</h3>
+                  <h3 className="text-xl font-bold text-white">Trial Gratis 1 Jam</h3>
                   <p className="text-2xl font-mono font-bold text-cyan-400">
-                    Rp 0 <span className="text-xs font-normal text-slate-400">/ 5 hari penuh</span>
+                    Rp 0 <span className="text-xs font-normal text-slate-400">/ 1 jam penuh (60 menit)</span>
                   </p>
                   <ul className="space-y-2 text-xs text-slate-300 pt-1">
                     <li className="flex items-center gap-2">
@@ -517,32 +530,26 @@ export function AccessGateModal({
                     </li>
                     <li className="flex items-center gap-2">
                       <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                      Riwayat tersimpan otomatis di akun Google Anda
+                      Keluar otomatis setelah 1 jam &amp; lanjut langganan sekali bayar
                     </li>
                   </ul>
                 </div>
 
-                {isTrialExpired ? (
-                  <div className="p-3 rounded-lg border border-rose-500/30 bg-rose-500/10 text-xs text-rose-200">
-                    Masa trial gratis 5 hari untuk akun Google <span className="font-semibold">{user.email}</span> sudah selesai. Silakan lanjutkan dengan berlangganan Rp 15.000 selamanya di sebelah kanan.
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleStartTrial}
-                    disabled={startingTrial}
-                    className="w-full py-3 rounded-xl border border-cyan-500/60 bg-cyan-500/15 hover:bg-cyan-500 hover:text-slate-950 text-cyan-300 font-bold text-sm transition-colors disabled:opacity-60"
-                  >
-                    {startingTrial ? 'Mengaktifkan Trial...' : 'Mulai Trial Gratis 5 Hari Sekarang'}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={handleStartTrial}
+                  disabled={startingTrial}
+                  className="w-full py-3 rounded-xl border border-cyan-500/60 bg-cyan-500/15 hover:bg-cyan-500 hover:text-slate-950 text-cyan-300 font-bold text-sm transition-colors disabled:opacity-60"
+                >
+                  {startingTrial ? 'Mengaktifkan Trial...' : 'Mulai Trial Gratis 1 Jam Sekarang'}
+                </button>
               </div>
             )}
 
             {/* Option 2: Rp 15.000 Lifetime via DANA 085242394989 */}
             <div
               className={`${
-                isUpgradeModalOnly ? 'lg:col-span-12' : 'lg:col-span-7'
+                isUpgradeModalOnly || isTrialExpired ? 'lg:col-span-12' : 'lg:col-span-7'
               } p-5 rounded-xl border-2 border-emerald-500/60 bg-[#080D18] space-y-4`}
             >
               <div className="flex flex-wrap items-start justify-between gap-2">

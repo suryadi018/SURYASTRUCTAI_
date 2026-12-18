@@ -92,7 +92,7 @@ service cloud.firestore {
     function isValidSubscription(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'plan', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'uid', 'email', 'plan', 'trialStartedAt', 'trialDays',
+          'uid', 'email', 'plan', 'trialStartedAt', 'trialDays', 'trialMinutes',
           'lifetimeActivatedAt', 'danaNumberPaid', 'activationCode',
           'approvedBy', 'createdAt', 'updatedAt'
         ])
@@ -101,6 +101,7 @@ service cloud.firestore {
         && data.plan in ['trial', 'lifetime']
         && (!('trialStartedAt' in data) || data.trialStartedAt is timestamp)
         && (!('trialDays' in data) || (data.trialDays is number && data.trialDays >= 1 && data.trialDays <= 30))
+        && (!('trialMinutes' in data) || (data.trialMinutes is number && data.trialMinutes >= 1 && data.trialMinutes <= 1440))
         && (!('lifetimeActivatedAt' in data) || data.lifetimeActivatedAt is timestamp)
         && (!('danaNumberPaid' in data) || (data.danaNumberPaid is string && data.danaNumberPaid.size() <= 32))
         && (!('activationCode' in data) || (data.activationCode is string && data.activationCode.size() >= 6 && data.activationCode.size() <= 64 && isValidId(data.activationCode)))
@@ -210,7 +211,7 @@ service cloud.firestore {
       allow delete: if isValidId(reportId) && isSignedIn() && existing().ownerId == request.auth.uid;
     }
 
-    // Subscriptions: 5-Day Trial (self-serve once) or Rp 15.000 Lifetime (Admin-approved or atomic voucher)
+    // Subscriptions: 1-Hour Trial (self-serve once) or Rp 15.000 Lifetime (Admin-approved or atomic voucher)
     match /subscriptions/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
@@ -225,7 +226,8 @@ service cloud.firestore {
             isOwner(userId)
             && incoming().plan == 'trial'
             && incoming().trialStartedAt == request.time
-            && incoming().trialDays == 5
+            && incoming().trialMinutes == 60
+            && !('trialDays' in incoming())
             && !('lifetimeActivatedAt' in incoming())
             && !('activationCode' in incoming())
             && !('approvedBy' in incoming())
