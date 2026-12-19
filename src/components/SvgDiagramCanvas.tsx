@@ -23,6 +23,10 @@ interface SvgDiagramCanvasProps {
   animationFactor?: number; // 0..1 for animation sweeps
   sweepProgress?: number; // 0..1 horizontal force propagation sweep
   flowPhase?: number; // 0..1 flowing particle phase
+  highlightMemberLabels?: string[];
+  highlightNodeLabels?: string[];
+  focusAnnotation?: string;
+  onClearFocus?: () => void;
 }
 
 export function SvgDiagramCanvas({
@@ -35,7 +39,14 @@ export function SvgDiagramCanvas({
   animationFactor = 1,
   sweepProgress = 1,
   flowPhase = 0,
+  highlightMemberLabels = [],
+  highlightNodeLabels = [],
+  focusAnnotation,
+  onClearFocus,
 }: SvgDiagramCanvasProps) {
+  const norm = (s: string) => s.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const hlMembers = new Set(highlightMemberLabels.map(norm));
+  const hlNodes = new Set(highlightNodeLabels.map(norm));
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
@@ -299,6 +310,24 @@ export function SvgDiagramCanvas({
           </span>
         )}
       </div>
+
+      {/* Active Question Focus Annotation Banner */}
+      {focusAnnotation && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-amber-500/40 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200">
+          <span className="font-semibold">
+            Fokus Plot: {focusAnnotation}
+          </span>
+          {onClearFocus && (
+            <button
+              type="button"
+              onClick={onClearFocus}
+              className="text-[11px] font-semibold underline hover:text-amber-600 dark:hover:text-amber-100"
+            >
+              Hapus Sorotan
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Interactive SVG Viewport */}
       <div
@@ -783,23 +812,82 @@ export function SvgDiagramCanvas({
                     if (!n1 || !n2) return null;
                     const md = result.memberDiagrams.find((d) => d.memberId === m.id);
                     const hideBaseMemberOverColorTrussN = panel.kind === 'N' && isTruss;
+                    const isMemberHighlighted =
+                      hlMembers.has(norm(m.label)) ||
+                      hlMembers.has(norm(`${n1.label}${n2.label}`)) ||
+                      hlMembers.has(norm(`${n2.label}${n1.label}`));
+                    const midPxX = (toX(n1.x) + toX(n2.x)) / 2;
+                    const midPxY = (toY(n1.y) + toY(n2.y)) / 2;
                     return (
                       <g key={`mem-${panel.kind}-${m.id}`}>
+                        {isMemberHighlighted && (
+                          <>
+                            <line
+                              x1={toX(n1.x)}
+                              y1={toY(n1.y)}
+                              x2={toX(n2.x)}
+                              y2={toY(n2.y)}
+                              stroke="#F59E0B"
+                              strokeWidth={isDense ? 8 : 11}
+                              strokeOpacity={0.38}
+                              strokeLinecap="round"
+                            />
+                            <rect
+                              x={midPxX - 18}
+                              y={midPxY - 19}
+                              width={36}
+                              height={15}
+                              rx={4}
+                              fill="#F59E0B"
+                            />
+                            <text
+                              x={midPxX}
+                              y={midPxY - 8.5}
+                              textAnchor="middle"
+                              fontSize={9}
+                              fontWeight={800}
+                              fill="#0F172A"
+                              className="font-mono"
+                            >
+                              {m.label}
+                            </text>
+                          </>
+                        )}
                         {!hideBaseMemberOverColorTrussN && (
                           <line
                             x1={toX(n1.x)}
                             y1={toY(n1.y)}
                             x2={toX(n2.x)}
                             y2={toY(n2.y)}
-                            stroke="currentColor"
+                            stroke={isMemberHighlighted ? '#F59E0B' : 'currentColor'}
                             className={
-                              panel.kind === 'DEFORM'
-                                ? 'text-slate-400 dark:text-slate-600'
-                                : 'text-slate-800 dark:text-slate-200'
+                              isMemberHighlighted
+                                ? ''
+                                : panel.kind === 'DEFORM'
+                                  ? 'text-slate-400 dark:text-slate-600'
+                                  : 'text-slate-800 dark:text-slate-200'
                             }
-                            strokeWidth={panel.kind === 'DEFORM' ? 1.8 : isDense ? 2.6 : 4}
-                            strokeOpacity={panel.kind === 'DEFORM' ? 0.36 : allZeroTrussPanel ? 0.3 : 1}
-                            strokeDasharray={panel.kind === 'DEFORM' ? '6 4' : undefined}
+                            strokeWidth={
+                              isMemberHighlighted
+                                ? isDense
+                                  ? 4
+                                  : 5.5
+                                : panel.kind === 'DEFORM'
+                                  ? 1.8
+                                  : isDense
+                                    ? 2.6
+                                    : 4
+                            }
+                            strokeOpacity={
+                              isMemberHighlighted
+                                ? 1
+                                : panel.kind === 'DEFORM'
+                                  ? 0.36
+                                  : allZeroTrussPanel
+                                    ? 0.3
+                                    : 1
+                            }
+                            strokeDasharray={panel.kind === 'DEFORM' && !isMemberHighlighted ? '6 4' : undefined}
                           />
                         )}
                         {md &&
@@ -914,8 +1002,31 @@ export function SvgDiagramCanvas({
                         placedNodeLabels.push({ x: lblX, y: lblY });
                       }
 
+                      const isNodeHighlighted = hlNodes.has(norm(n.label));
                       return (
                         <g key={`sup-${panel.kind}-${n.id}`}>
+                          {isNodeHighlighted && (
+                            <>
+                              <circle
+                                cx={sx}
+                                cy={sy}
+                                r={14}
+                                fill="rgba(245, 158, 11, 0.18)"
+                                stroke="#F59E0B"
+                                strokeWidth={2.2}
+                              />
+                              <circle
+                                cx={sx}
+                                cy={sy}
+                                r={20}
+                                fill="none"
+                                stroke="#F59E0B"
+                                strokeWidth={1.1}
+                                strokeDasharray="3 3"
+                                strokeOpacity={0.8}
+                              />
+                            </>
+                          )}
                           {panel.kind === 'FBD' && isIsolatedNode && (
                             <circle
                               cx={sx}

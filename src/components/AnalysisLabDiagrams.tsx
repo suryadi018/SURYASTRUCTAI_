@@ -25,6 +25,10 @@ interface AnalysisLabDiagramsProps {
   forceUnit: 'kN' | 'N';
   lengthUnit: 'm' | 'mm';
   isDark: boolean;
+  highlightMemberLabels?: string[];
+  highlightNodeLabels?: string[];
+  focusAnnotation?: string;
+  onClearFocus?: () => void;
 }
 
 type LabDimensionView = '2d' | '3d' | 'split';
@@ -38,6 +42,10 @@ export function AnalysisLabDiagrams({
   forceUnit,
   lengthUnit,
   isDark,
+  highlightMemberLabels,
+  highlightNodeLabels,
+  focusAnnotation,
+  onClearFocus,
 }: AnalysisLabDiagramsProps) {
   const [dimView, setDimView] = useState<LabDimensionView>('split');
   const [animKind, setAnimKind] = useState<LabAnimKind>('sweep');
@@ -444,6 +452,10 @@ export function AnalysisLabDiagrams({
           animationFactor={animFactor}
           sweepProgress={sweepProgress}
           flowPhase={isPlaying ? flowTick : 0}
+          highlightMemberLabels={highlightMemberLabels}
+          highlightNodeLabels={highlightNodeLabels}
+          focusAnnotation={focusAnnotation}
+          onClearFocus={onClearFocus}
         />
       )}
     </div>

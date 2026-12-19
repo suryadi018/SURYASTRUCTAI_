@@ -2477,6 +2477,25 @@ var recognitionSchema = {
     materialName: { type: SchemaType.STRING },
     extractedProblemText: { type: SchemaType.STRING },
     assumptions: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+    requestedTasks: {
+      type: SchemaType.ARRAY,
+      items: {
+        type: SchemaType.OBJECT,
+        properties: {
+          number: { type: SchemaType.STRING },
+          question: { type: SchemaType.STRING },
+          weightPercent: { type: SchemaType.NUMBER },
+          category: { type: SchemaType.STRING },
+          targetNodes: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+          targetMembers: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+          profileMentions: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } }
+        },
+        required: ["number", "question"]
+      }
+    },
+    materialNotes: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+    extraNotes: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+    loadCombinationFormula: { type: SchemaType.STRING },
     nodes: {
       type: SchemaType.ARRAY,
       items: {
@@ -3441,7 +3460,12 @@ RULES:
    - "momentLoads": ANY curved kN\xB7m arc on a member; positionRatio 0..1; magnitude NEGATIVE=clockwise, POSITIVE=CCW.
    - "distributedLoads": UDL/triangular/trapezoidal banks; startRatio..endRatio (0..1), POSITIVE startMag & endMag (kN/m), direction: "down" (vertical \u2193 on horiz/sloped beam), "up" (\u2191), "left" (\u2190 lateral on column), "right" (\u2192 lateral), or "local_perp".
    - Set memberType="truss" for unloaded axial bars; "beam" or "column" for loaded/flexural/cantilever members.
-9. Provide default steel assumptions in Indonesian in "assumptions".`;
+9. Provide default steel assumptions in Indonesian in "assumptions".
+10. EXTRACT ALL EXAM SUB-QUESTIONS & SPECIFICATIONS (CRITICAL):
+    - "requestedTasks": Read EVERY numbered/lettered sub-question box in the photo/PDF (e.g., 1..5 or a..e) verbatim in Indonesian! Capture its "number" ("1","2",...), full "question", optional "weightPercent" (e.g. 15 from "(15%)"), "category" ("reaction" | "diagram" | "member_force" | "deflection" | "p_delta" | "load_combo" | "general"), referenced "targetNodes" (e.g. ["A","B","C"]), referenced "targetMembers" (e.g. ["DE","EF","AB","BC","CD"]), and any steel profile mentions ("profileMentions", e.g. ["WF 250.100.6.9","WF 200.100.5.5"]).
+    - "materialNotes": List ALL material data lines verbatim (e.g. "Beton K-300 (f'c=30 MPa, E=25 GPa)", "Baja BJ-37 (Fy=240 MPa, E=200 GPa)").
+    - "extraNotes": List ALL extra notes / load cases verbatim (e.g. "DL = 15 kN/m", "LL = 5 kN/m", "W = 1,0 kN/m (+X)").
+    - "loadCombinationFormula": If a factored load combination formula appears (e.g. "1,2 DL + 1,6 LL + 0,8 W"), copy it verbatim here.`;
     const buildWireframePreviewPart = (clean) => {
       const nodeMap = new Map(clean.cleanNodes.map((n) => [n.id, n]));
       const memberMap = new Map(clean.cleanMembers.map((m) => [m.id, m]));

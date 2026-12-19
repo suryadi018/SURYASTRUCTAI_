@@ -6,6 +6,7 @@ import {
   extractManualEquivalentLoads,
 } from '../engine/steps';
 import { renderReportDiagramPng, type DiagramKind } from '../utils/diagramExport';
+import { analyzeRequestedTasks, mergeTaskAnswers } from '../engine/taskAnalyzer';
 import type { ReportOptions } from './docxGenerator';
 
 const CM_TO_INCH = 1 / 2.54;
@@ -1283,6 +1284,49 @@ export async function generateExcelWorkbook(
     cell.fill = ACCENT_FILL;
     plotRow++;
   });
+
+  // Dedicated Worksheet: Jawaban Pertanyaan Soal
+  const taskAnswers = mergeTaskAnswers(
+    analyzeRequestedTasks(model, result),
+    model.taskAnswers
+  );
+  if (taskAnswers.length > 0) {
+    const wsAns = wb.addWorksheet('Jawaban Pertanyaan Soal');
+    applyA4PrintMargins(wsAns);
+    wsAns.columns = [
+      { width: 8 },
+      { width: 42 },
+      { width: 40 },
+      { width: 52 },
+    ];
+    wsAns.mergeCells('A1:D1');
+    wsAns.getCell('A1').value = 'JAWABAN LENGKAP SETIAP PERTANYAAN SOAL (TERVERIFIKASI SOLVER)';
+    styleHeaderCell(wsAns.getCell('A1'), 12);
+    wsAns.getRow(1).height = 26;
+
+    ['No', 'Pertanyaan Soal', 'Ringkasan Jawaban', 'Langkah Penyelesaian & Asumsi'].forEach((h, i) => {
+      const c = wsAns.getRow(3).getCell(i + 1);
+      c.value = h;
+      styleHeaderCell(c, 9);
+    });
+    wsAns.getRow(3).height = 22;
+
+    taskAnswers.forEach((ans, idx) => {
+      const r = wsAns.getRow(4 + idx);
+      r.getCell(1).value = ans.weightPercent ? `${ans.number} (${ans.weightPercent}%)` : ans.number;
+      r.getCell(2).value = ans.question;
+      r.getCell(3).value = ans.summaryAnswer;
+      r.getCell(4).value = [
+        ...ans.calculationSteps.map((s, si) => `${si + 1}. ${s}`),
+        ...(ans.assumptions.length > 0 ? [`Asumsi: ${ans.assumptions.join('; ')}`] : []),
+      ].join('\n');
+      r.height = Math.max(48, Math.min(180, (ans.calculationSteps.length + 2) * 18));
+      styleDataCell(r.getCell(1), { bold: true, align: 'center' });
+      styleDataCell(r.getCell(2), { bold: true });
+      styleDataCell(r.getCell(3), {});
+      styleDataCell(r.getCell(4), {});
+    });
+  }
 
   return wb;
 }

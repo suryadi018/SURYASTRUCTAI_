@@ -483,6 +483,25 @@ export function handleHealth(_req: ApiRequest, res: ApiResponse): void {
         materialName: { type: SchemaType.STRING },
         extractedProblemText: { type: SchemaType.STRING },
         assumptions: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+        requestedTasks: {
+          type: SchemaType.ARRAY,
+          items: {
+            type: SchemaType.OBJECT,
+            properties: {
+              number: { type: SchemaType.STRING },
+              question: { type: SchemaType.STRING },
+              weightPercent: { type: SchemaType.NUMBER },
+              category: { type: SchemaType.STRING },
+              targetNodes: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+              targetMembers: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+              profileMentions: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+            },
+            required: ['number', 'question'],
+          },
+        },
+        materialNotes: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+        extraNotes: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+        loadCombinationFormula: { type: SchemaType.STRING },
         nodes: {
           type: SchemaType.ARRAY,
           items: {
@@ -1685,7 +1704,12 @@ RULES:
    - "momentLoads": ANY curved kN·m arc on a member; positionRatio 0..1; magnitude NEGATIVE=clockwise, POSITIVE=CCW.
    - "distributedLoads": UDL/triangular/trapezoidal banks; startRatio..endRatio (0..1), POSITIVE startMag & endMag (kN/m), direction: "down" (vertical ↓ on horiz/sloped beam), "up" (↑), "left" (← lateral on column), "right" (→ lateral), or "local_perp".
    - Set memberType="truss" for unloaded axial bars; "beam" or "column" for loaded/flexural/cantilever members.
-9. Provide default steel assumptions in Indonesian in "assumptions".`;
+9. Provide default steel assumptions in Indonesian in "assumptions".
+10. EXTRACT ALL EXAM SUB-QUESTIONS & SPECIFICATIONS (CRITICAL):
+    - "requestedTasks": Read EVERY numbered/lettered sub-question box in the photo/PDF (e.g., 1..5 or a..e) verbatim in Indonesian! Capture its "number" ("1","2",...), full "question", optional "weightPercent" (e.g. 15 from "(15%)"), "category" ("reaction" | "diagram" | "member_force" | "deflection" | "p_delta" | "load_combo" | "general"), referenced "targetNodes" (e.g. ["A","B","C"]), referenced "targetMembers" (e.g. ["DE","EF","AB","BC","CD"]), and any steel profile mentions ("profileMentions", e.g. ["WF 250.100.6.9","WF 200.100.5.5"]).
+    - "materialNotes": List ALL material data lines verbatim (e.g. "Beton K-300 (f'c=30 MPa, E=25 GPa)", "Baja BJ-37 (Fy=240 MPa, E=200 GPa)").
+    - "extraNotes": List ALL extra notes / load cases verbatim (e.g. "DL = 15 kN/m", "LL = 5 kN/m", "W = 1,0 kN/m (+X)").
+    - "loadCombinationFormula": If a factored load combination formula appears (e.g. "1,2 DL + 1,6 LL + 0,8 W"), copy it verbatim here.`;
 
     const buildWireframePreviewPart = (clean: ReturnType<typeof sanitizeRecognized>) => {
       const nodeMap = new Map(clean.cleanNodes.map((n) => [n.id, n]));
@@ -2303,3 +2327,125 @@ ${recentHistory ? `RIWAYAT KOREKSI SEBELUMNYA:\n${recentHistory}\n\n` : ''}PERIN
     });
   }
 }
+
+export async function handleAiAnswerTasks(req: ApiRequest, res: ApiResponse): Promise<void> {
+  if (req.method === 'OPTIONS') {
+    sendJson(res, 204, {});
+    return;
+  }
+  if (req.method && req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Method not allowed' });
+    return;
+  }
+
+  try {
+    const {
+      modelTitle,
+      materialNotes,
+      extraNotes,
+      loadCombinationFormula,
+      solverDigest,
+      deterministicAnswers,
+    } = await readJsonBody<{
+      modelTitle?: string;
+      materialNotes?: string[];
+      extraNotes?: string[];
+      loadCombinationFormula?: string;
+      solverDigest?: string;
+      deterministicAnswers?: Array<{
+        taskId: string;
+        number: string;
+        question: string;
+        category?: string;
+        summaryAnswer?: string;
+        metrics?: Array<{ label: string; value: string; unit?: string }>;
+        calculationSteps?: string[];
+      }>;
+    }>(req);
+
+    if (!Array.isArray(deterministicAnswers) || deterministicAnswers.length === 0) {
+      sendJson(res, 400, { error: 'Daftar pertanyaan soal belum tersedia untuk dijawab.' });
+      return;
+    }
+    if (deterministicAnswers.length > 20) {
+      sendJson(res, 400, { error: 'Jumlah pertanyaan maksimal 20 item per permintaan.' });
+      return;
+    }
+
+    const answerSchema = {
+      type: SchemaType.OBJECT,
+      properties: {
+        answers: {
+          type: SchemaType.ARRAY,
+          items: {
+            type: SchemaType.OBJECT,
+            properties: {
+              taskId: { type: SchemaType.STRING },
+              number: { type: SchemaType.STRING },
+              summaryAnswer: { type: SchemaType.STRING },
+              calculationSteps: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+              assumptions: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+            },
+            required: ['taskId', 'number', 'summaryAnswer', 'calculationSteps'],
+          },
+        },
+      },
+      required: ['answers'],
+    };
+
+    const prompt = `Anda adalah Guru Besar Teknik Sipil & Analisis Struktur (SURYASTRUCT AI).
+Tugas Anda: tulis jawaban akademik yang lengkap, jelas, sistematis, dan siap dimasukkan ke laporan kuliah (bahasa Indonesia baku) untuk SETIAP pertanyaan soal di bawah ini.
+
+ATURAN AKURASI MUTLAK:
+1. GUNAKAN HANYA ANGKA hasil solver komputasi & kalkulator deterministik di bawah ini. DILARANG KERAS mengarang angka baru yang bertentangan dengan hasil solver!
+2. Untuk setiap nomor soal:
+   - "summaryAnswer": Jawaban langsung & kesimpulan inti (1–2 kalimat padat dengan angka eksak & status aman/tidak).
+   - "calculationSteps": 3–6 langkah penyelesaian matematis yang runtut, jelas, dan mudah diikuti mahasiswa (cantumkan rumus, substitusi angka dari solver, dan interpretasi fisik).
+   - "assumptions": 1–3 asumsi teknik relevan (contoh: K=1,0, E=200 GPa BJ-37, profil WF yang dipakai, SNI 1726 untuk P-Δ).
+3. Pastikan setiap item "taskId" dan "number" dikembalikan persis sama dengan input.
+
+JUDUL SOAL: ${String(modelTitle || 'Analisis Struktur').slice(0, 200)}
+${Array.isArray(materialNotes) && materialNotes.length > 0 ? `DATA MATERIAL:\n- ${materialNotes.slice(0, 10).join('\n- ')}\n` : ''}${Array.isArray(extraNotes) && extraNotes.length > 0 ? `KETERANGAN TAMBAHAN:\n- ${extraNotes.slice(0, 10).join('\n- ')}\n` : ''}${loadCombinationFormula ? `KOMBINASI BEBAN: ${String(loadCombinationFormula).slice(0, 120)}\n` : ''}
+RINGKASAN HASIL SOLVER FEM (SUMBER KEBENARAN):
+${String(solverDigest || '').slice(0, 8000)}
+
+DAFTAR PERTANYAAN & HASIL DETERMINISTIK:
+${JSON.stringify(deterministicAnswers)}`;
+
+    const { result: response, modelUsed } = await runWithModelFallbackAndRetry((modelName, apiKey) =>
+      generateWithActiveTransport({
+        model: modelName,
+        apiKey,
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: 'LOW' },
+          responseMimeType: 'application/json',
+          responseSchema: answerSchema,
+        },
+      })
+    );
+
+    const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+      answers?: Array<{
+        taskId: string;
+        number: string;
+        summaryAnswer: string;
+        calculationSteps: string[];
+        assumptions?: string[];
+      }>;
+    };
+
+    sendJson(res, 200, {
+      answers: Array.isArray(parsed.answers) ? parsed.answers : [],
+      modelUsed,
+    });
+  } catch (err: unknown) {
+    console.error('AI answer tasks error:', err);
+    const parsedErr = parseGeminiError(err);
+    sendJson(res, parsedErr.code, {
+      error: parsedErr.message,
+      retryable: parsedErr.retryable,
+    });
+  }
+}
+

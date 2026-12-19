@@ -82,6 +82,49 @@ export interface NodalLoad {
 
 export type StructuralLoad = PointLoad | DistributedLoad | MomentLoad | NodalLoad;
 
+export type TaskCategory =
+  | 'reaction'
+  | 'diagram'
+  | 'member_force'
+  | 'deflection'
+  | 'p_delta'
+  | 'load_combo'
+  | 'general';
+
+export interface RequestedTask {
+  id: string;
+  number: string;
+  question: string;
+  weightPercent?: number;
+  category?: TaskCategory;
+  targetNodes?: string[];
+  targetMembers?: string[];
+  profileMentions?: string[];
+}
+
+export interface TaskAnswerMetric {
+  label: string;
+  value: string;
+  unit?: string;
+}
+
+export interface TaskAnswer {
+  taskId: string;
+  number: string;
+  question: string;
+  weightPercent?: number;
+  category: TaskCategory;
+  summaryAnswer: string;
+  calculationSteps: string[];
+  metrics: TaskAnswerMetric[];
+  status?: 'ok' | 'warning' | 'info';
+  highlightMembers: string[];
+  highlightNodes: string[];
+  recommendedDiagramMode: 'FBD' | 'N' | 'Q' | 'M' | 'DEFORM';
+  assumptions: string[];
+  source: 'deterministic' | 'ai';
+}
+
 export interface StructuralModel {
   id: string;
   title: string;
@@ -97,6 +140,11 @@ export interface StructuralModel {
   assumptions: string[];
   clarificationNeeded?: string;
   sourceImageDataUrl?: string;
+  requestedTasks?: RequestedTask[];
+  materialNotes?: string[];
+  extraNotes?: string[];
+  loadCombinationFormula?: string;
+  taskAnswers?: TaskAnswer[];
 }
 
 export interface NodeReaction {

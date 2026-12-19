@@ -8,6 +8,7 @@ const endpoints = [
   { exportName: 'handleHealth', outFile: 'api/health.mjs' },
   { exportName: 'handleAiRecognize', outFile: 'api/ai/recognize.mjs' },
   { exportName: 'handleAiPhotoCorrect', outFile: 'api/ai/correct.mjs' },
+  { exportName: 'handleAiAnswerTasks', outFile: 'api/ai/answer-tasks.mjs' },
   { exportName: 'handleAiChat', outFile: 'api/ai/chat.mjs' },
   { exportName: 'handleAiTutorAnalogy', outFile: 'api/ai/tutor-analogy.mjs' },
 ];

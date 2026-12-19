@@ -57,6 +57,7 @@ import {
 import { PhotoSolverPanel } from './components/PhotoSolverPanel';
 import type { DiagramMode } from './components/SvgDiagramCanvas';
 import { AnalysisLabDiagrams } from './components/AnalysisLabDiagrams';
+import { ProblemAnswersPanel } from './components/ProblemAnswersPanel';
 import { SolutionStepsPanel } from './components/SolutionStepsPanel';
 import { SectionCutPanel } from './components/SectionCutPanel';
 import { FemLabPanel } from './components/FemLabPanel';
@@ -82,7 +83,7 @@ type NavSection =
   | 'admin_billing'
   | 'settings';
 
-type AnalysisSubTab = 'diagrams' | 'steps' | 'section_cut';
+type AnalysisSubTab = 'diagrams' | 'answers' | 'steps' | 'section_cut';
 
 const LOCAL_PROJECTS_KEY = 'suryastruct_projects_v1';
 const LOCAL_REPORTS_KEY = 'suryastruct_reports_v1';
@@ -150,6 +151,12 @@ export default function App() {
   const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
   const [analysisTab, setAnalysisTab] = useState<AnalysisSubTab>('diagrams');
   const [diagramMode, setDiagramMode] = useState<DiagramMode>('ALL');
+  const [plotFocus, setPlotFocus] = useState<{
+    taskId: string;
+    members: string[];
+    nodes: string[];
+    annotation: string;
+  } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [model, setModel] = useState<StructuralModel>(SAMPLE_MODELS[0]);
@@ -1232,11 +1239,11 @@ export default function App() {
               />
             )}
 
-            {/* 4. ANALYSIS LAB (FBD/N/Q/M + 17-Step LaTeX + Interactive Section Cut) */}
+            {/* 4. ANALYSIS LAB (FBD/N/Q/M + Jawaban Soal + 17-Step LaTeX + Interactive Section Cut) */}
             {activeNav === 'analysis_lab' && (
               <div className="space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-900">
+                  <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-900">
                     <button
                       type="button"
                       onClick={() => setAnalysisTab('diagrams')}
@@ -1247,6 +1254,17 @@ export default function App() {
                       }`}
                     >
                       Diagram FBD, N, Q, M
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAnalysisTab('answers')}
+                      className={`px-4 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        analysisTab === 'answers'
+                          ? 'bg-white dark:bg-cyan-500 text-slate-900 dark:text-slate-950 shadow-sm font-semibold'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Jawaban Soal
                     </button>
                     <button
                       type="button"
@@ -1292,17 +1310,76 @@ export default function App() {
 
                 {analysisTab === 'diagrams' && (
                   <div className="space-y-6">
-                    <AnalysisLabDiagrams
+                    <div id="analysis-lab-plot-anchor">
+                      <AnalysisLabDiagrams
+                        model={model}
+                        result={result}
+                        mode={diagramMode}
+                        onModeChange={setDiagramMode}
+                        forceUnit={forceUnit}
+                        lengthUnit={lengthUnit}
+                        isDark={isDark}
+                        highlightMemberLabels={plotFocus?.members}
+                        highlightNodeLabels={plotFocus?.nodes}
+                        focusAnnotation={plotFocus?.annotation}
+                        onClearFocus={() => setPlotFocus(null)}
+                      />
+                    </div>
+                    <ProblemAnswersPanel
                       model={model}
                       result={result}
-                      mode={diagramMode}
-                      onModeChange={setDiagramMode}
-                      forceUnit={forceUnit}
-                      lengthUnit={lengthUnit}
-                      isDark={isDark}
+                      activeTaskId={plotFocus?.taskId}
+                      onFocusOnPlot={(payload) => {
+                        setDiagramMode(payload.mode);
+                        setPlotFocus({
+                          taskId: payload.taskId,
+                          members: payload.members,
+                          nodes: payload.nodes,
+                          annotation: payload.annotation,
+                        });
+                        document
+                          .getElementById('analysis-lab-plot-anchor')
+                          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }}
+                      onSaveTaskAnswers={(answers) => {
+                        const updated = { ...model, taskAnswers: answers };
+                        setModel(updated);
+                        void persistProjectToCloud(
+                          updated,
+                          activeProjectId || updated.id || `proj_${Date.now()}`,
+                          false
+                        );
+                      }}
                     />
                     <SolutionStepsPanel model={model} result={result} identity={identity} />
                   </div>
+                )}
+
+                {analysisTab === 'answers' && (
+                  <ProblemAnswersPanel
+                    model={model}
+                    result={result}
+                    activeTaskId={plotFocus?.taskId}
+                    onFocusOnPlot={(payload) => {
+                      setDiagramMode(payload.mode);
+                      setPlotFocus({
+                        taskId: payload.taskId,
+                        members: payload.members,
+                        nodes: payload.nodes,
+                        annotation: payload.annotation,
+                      });
+                      setAnalysisTab('diagrams');
+                    }}
+                    onSaveTaskAnswers={(answers) => {
+                      const updated = { ...model, taskAnswers: answers };
+                      setModel(updated);
+                      void persistProjectToCloud(
+                        updated,
+                        activeProjectId || updated.id || `proj_${Date.now()}`,
+                        false
+                      );
+                    }}
+                  />
                 )}
 
                 {analysisTab === 'steps' && (

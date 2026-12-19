@@ -22,6 +22,11 @@ import { jsPDF } from 'jspdf';
 import type { AnalysisResult, StructuralModel, StudentIdentity } from '../engine/types';
 import { buildManualConclusion, buildManualSegments } from '../engine/steps';
 import { computeIndeterminateMethods } from '../engine/indeterminateMethods';
+import {
+  analyzeRequestedTasks,
+  evaluateProblemLoadCombination,
+  mergeTaskAnswers,
+} from '../engine/taskAnalyzer';
 import { renderReportDiagramPng, type DiagramKind } from '../utils/diagramExport';
 
 export interface ReportOptions {
@@ -267,11 +272,24 @@ export async function generateWordReportBlob(
     }
   };
 
-  await pushDiagram(options.includeFbd, 'FBD', 'Free Body Diagram (FBD) dan Reaksi Tumpuan Struktur.');
-  await pushDiagram(options.includeNormal, 'N', 'Diagram Gaya Normal (N).');
-  await pushDiagram(options.includeShear, 'Q', 'Diagram Gaya Geser (Q).');
-  await pushDiagram(options.includeMoment, 'M', 'Diagram Momen Lentur (M).');
-  await pushDiagram(options.includeDeform, 'DEFORM', 'Visualisasi Deformasi / Lendutan Struktur.');
+  const resolvedTaskAnswers = mergeTaskAnswers(
+    analyzeRequestedTasks(model, result),
+    model.taskAnswers
+  );
+  const comboInfo = evaluateProblemLoadCombination(model);
+
+  const diagramQuestionRefs = (kind: DiagramKind): string => {
+    const matched = resolvedTaskAnswers
+      .filter((a) => a.recommendedDiagramMode === kind || (kind === 'Q' && a.category === 'diagram'))
+      .map((a) => `No. ${a.number}`);
+    return matched.length > 0 ? ` (Menjawab Soal ${matched.join(', ')})` : '';
+  };
+
+  await pushDiagram(options.includeFbd, 'FBD', `Free Body Diagram (FBD) dan Reaksi Tumpuan Struktur.${diagramQuestionRefs('FBD')}`);
+  await pushDiagram(options.includeNormal, 'N', `Diagram Gaya Normal (N).${diagramQuestionRefs('N')}`);
+  await pushDiagram(options.includeShear, 'Q', `Diagram Gaya Geser (Q).${diagramQuestionRefs('Q')}`);
+  await pushDiagram(options.includeMoment, 'M', `Diagram Momen Lentur (M).${diagramQuestionRefs('M')}`);
+  await pushDiagram(options.includeDeform, 'DEFORM', `Visualisasi Deformasi / Lendutan Struktur.${diagramQuestionRefs('DEFORM')}`);
   await pushDiagram(options.includeFemMesh, 'MESH', 'Diskritisasi Mesh Elemen Hingga (Node & Elemen).');
   await pushDiagram(options.includeStress, 'STRESS', 'Kontur Tegangan Gabungan Elemen Hingga (MPa).');
 
@@ -632,6 +650,61 @@ export async function generateWordReportBlob(
         `Berdasarkan hasil solver, nilai momen lentur positif maksimum tercatat sebesar ${result.extrema.maxM.toFixed(2)} kNm dan momen negatif maksimum sebesar ${result.extrema.minM.toFixed(2)} kNm. Gaya geser maksimum absolut sebesar ${Math.max(Math.abs(result.extrema.maxQ), Math.abs(result.extrema.minQ)).toFixed(2)} kN. Lendutan maksimum struktur sebesar ${result.extrema.maxDeflectionMM.toFixed(3)} mm dengan tegangan serat kombinasi maksimum ${result.extrema.maxStressMPa.toFixed(2)} MPa.`
       )
     );
+
+    if (resolvedTaskAnswers.length > 0) {
+      mainChildren.push(
+        headingParagraph('4.4 Jawaban Lengkap Setiap Pertanyaan Soal', HeadingLevel.HEADING_2)
+      );
+      if (model.materialNotes && model.materialNotes.length > 0) {
+        mainChildren.push(bodyParagraph(`Data Material: ${model.materialNotes.join(' · ')}`, false, 60));
+      }
+      if (comboInfo) {
+        mainChildren.push(
+          bodyParagraph(
+            `Evaluasi Kombinasi Beban (${comboInfo.formula}): q_u = ${comboInfo.qu.toFixed(2)} kN/m.`,
+            true,
+            80
+          )
+        );
+      }
+      for (const ans of resolvedTaskAnswers) {
+        mainChildren.push(
+          bodyParagraph(
+            `Soal ${ans.number}${ans.weightPercent ? ` (${ans.weightPercent}%)` : ''}: ${ans.question}`,
+            true,
+            40
+          )
+        );
+        mainChildren.push(bodyParagraph(`Jawaban: ${ans.summaryAnswer}`, false, 40));
+        ans.calculationSteps.forEach((st, idx) => {
+          mainChildren.push(bodyParagraph(`  ${idx + 1}) ${latexToReadableWordMath(st)}`, false, 30));
+        });
+      }
+      mainChildren.push(
+        new Table({
+          width: { size: 100, type: WidthType.PERCENTAGE },
+          rows: [
+            new TableRow({
+              children: [
+                makeCell('No', true, AlignmentType.CENTER),
+                makeCell('Pertanyaan Soal', true),
+                makeCell('Ringkasan Jawaban', true),
+              ],
+            }),
+            ...resolvedTaskAnswers.map(
+              (ans) =>
+                new TableRow({
+                  children: [
+                    makeCell(ans.number, true, AlignmentType.CENTER),
+                    makeCell(ans.question),
+                    makeCell(ans.summaryAnswer),
+                  ],
+                })
+            ),
+          ],
+        })
+      );
+    }
   }
 
   if (options.includeBab5) {
@@ -848,6 +921,45 @@ export async function generatePdfReportBlob(
       }
       pdf.addImage(png, 'PNG', leftM, y, maxW, 56);
       y += 62;
+    }
+  }
+
+  // Question-by-Question Answers in PDF
+  const pdfTaskAnswers = mergeTaskAnswers(
+    analyzeRequestedTasks(model, result),
+    model.taskAnswers
+  );
+  if (pdfTaskAnswers.length > 0) {
+    if (y + 30 > 265) {
+      pdf.addPage();
+      y = 30;
+    }
+    y += 4;
+    pdf.setFont('times', 'bold');
+    pdf.setFontSize(12);
+    pdf.text('JAWABAN LENGKAP SETIAP PERTANYAAN SOAL', leftM, y);
+    y += 7;
+    pdf.setFontSize(10);
+    for (const ans of pdfTaskAnswers) {
+      const qLines = pdf.splitTextToSize(
+        `Soal ${ans.number}${ans.weightPercent ? ` (${ans.weightPercent}%)` : ''}: ${ans.question}`,
+        maxW
+      );
+      if (y + qLines.length * 4.8 > 270) {
+        pdf.addPage();
+        y = 30;
+      }
+      pdf.setFont('times', 'bold');
+      pdf.text(qLines, leftM, y);
+      y += qLines.length * 4.8 + 1;
+      pdf.setFont('times', 'normal');
+      const aLines = pdf.splitTextToSize(`Jawaban: ${ans.summaryAnswer}`, maxW);
+      if (y + aLines.length * 4.6 > 272) {
+        pdf.addPage();
+        y = 30;
+      }
+      pdf.text(aLines, leftM, y);
+      y += aLines.length * 4.6 + 3;
     }
   }
 

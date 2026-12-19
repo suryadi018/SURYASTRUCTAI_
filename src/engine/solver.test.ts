@@ -356,7 +356,8 @@ test('Excel workbook generates linked cross-sheet formulas and A4 margins (3cm l
   };
 
   const wb = await generateExcelWorkbook(identity, preset, res, []);
-  assert.equal(wb.worksheets.length, 5);
+  assert.equal(wb.worksheets.length, 6);
+  assert.ok(wb.getWorksheet('Jawaban Pertanyaan Soal'), 'Missing Jawaban Pertanyaan Soal worksheet');
 
   const cmToInch = 1 / 2.54;
   for (const ws of wb.worksheets) {
@@ -893,3 +894,108 @@ test('AI recognize rejects unsupported MIME types safely with HTTP 400', async (
   assert.equal(statusCode, 400);
   assert.ok(String(body.error).includes('Format file tidak didukung'));
 });
+
+test('taskAnalyzer answers all 5 gable portal sub-questions with WF profiles, P-Delta, and 1.2DL+1.6LL+0.8W', async () => {
+  const {
+    analyzeRequestedTasks,
+    evaluateProblemLoadCombination,
+    extractSteelWfProfiles,
+  } = await import('./taskAnalyzer');
+
+  const wfList = extractSteelWfProfiles('WF 250.100.6.9 dan WF 200.100.5.5');
+  assert.equal(wfList.length, 2);
+  assert.equal(wfList[0].ixCm4, 3340);
+  assert.equal(wfList[1].ixCm4, 1840);
+
+  const gable: StructuralModel = {
+    id: 'test_gable_exam',
+    title: 'Portal Ruang 2D Kombinasi Beban',
+    course: 'Analisis Struktur',
+    structureType: 'frame',
+    problemText: 'Diberikan struktur portal 2D.',
+    materialName: 'Baja BJ-37',
+    units: { force: 'kN', length: 'm' },
+    nodes: [
+      { id: 'nA0', label: 'A0', x: 0, y: 0, support: 'pin' },
+      { id: 'nB0', label: 'B0', x: 5, y: 0, support: 'roller' },
+      { id: 'nC0', label: 'C0', x: 10, y: 0, support: 'roller' },
+      { id: 'nA', label: 'A', x: 0, y: 3.5, support: 'none' },
+      { id: 'nB', label: 'B', x: 5, y: 3.5, support: 'none' },
+      { id: 'nC', label: 'C', x: 10, y: 3.5, support: 'none' },
+      { id: 'nD', label: 'D', x: 0, y: 7, support: 'none' },
+      { id: 'nE', label: 'E', x: 5, y: 8.5, support: 'none' },
+      { id: 'nF', label: 'F', x: 10, y: 7, support: 'none' },
+    ],
+    members: [
+      { id: 'mAA0', label: 'A0A', startNodeId: 'nA0', endNodeId: 'nA', E: 200, A: 32.5, I: 3340, h: 250, memberType: 'column' },
+      { id: 'mBB0', label: 'B0B', startNodeId: 'nB0', endNodeId: 'nB', E: 200, A: 32.5, I: 3340, h: 250, memberType: 'column' },
+      { id: 'mCC0', label: 'C0C', startNodeId: 'nC0', endNodeId: 'nC', E: 200, A: 32.5, I: 3340, h: 250, memberType: 'column' },
+      { id: 'mAB', label: 'AB', startNodeId: 'nA', endNodeId: 'nB', E: 200, A: 27.16, I: 1840, h: 200, memberType: 'beam' },
+      { id: 'mBC', label: 'BC', startNodeId: 'nB', endNodeId: 'nC', E: 200, A: 27.16, I: 1840, h: 200, memberType: 'beam' },
+      { id: 'mAD', label: 'AD', startNodeId: 'nA', endNodeId: 'nD', E: 200, A: 32.5, I: 3340, h: 250, memberType: 'column' },
+      { id: 'mBE', label: 'BE', startNodeId: 'nB', endNodeId: 'nE', E: 200, A: 32.5, I: 3340, h: 250, memberType: 'column' },
+      { id: 'mCF', label: 'CF', startNodeId: 'nC', endNodeId: 'nF', E: 200, A: 32.5, I: 3340, h: 250, memberType: 'column' },
+      { id: 'mDE', label: 'DE', startNodeId: 'nD', endNodeId: 'nE', E: 200, A: 27.16, I: 1840, h: 200, memberType: 'beam' },
+      { id: 'mEF', label: 'EF', startNodeId: 'nE', endNodeId: 'nF', E: 200, A: 27.16, I: 1840, h: 200, memberType: 'beam' },
+    ],
+    loads: [
+      { id: 'dDE', type: 'distributed', memberId: 'mDE', startRatio: 0, endRatio: 1, startMag: 25, endMag: 25, direction: 'local_perp' },
+      { id: 'dEF', type: 'distributed', memberId: 'mEF', startRatio: 0, endRatio: 1, startMag: 15, endMag: 15, direction: 'local_perp' },
+      { id: 'pE', type: 'nodal', nodeId: 'nE', fx: 0, fy: -80, mz: 0 },
+      { id: 'hD', type: 'nodal', nodeId: 'nD', fx: 40, fy: 0, mz: 0 },
+      { id: 'hA', type: 'nodal', nodeId: 'nA', fx: 30, fy: 0, mz: 0 },
+    ],
+    meshRefinement: 6,
+    assumptions: ['Baja BJ-37, E = 200 GPa'],
+    materialNotes: ['Baja: BJ-37 (Fy = 240 MPa, E = 200 GPa)'],
+    extraNotes: ['DL = 15 kN/m', 'LL = 5 kN/m', 'W = 1,0 kN/m (+X)'],
+    loadCombinationFormula: '1,2 DL + 1,6 LL + 0,8 W',
+    requestedTasks: [
+      { id: 't1', number: '1', question: 'Tentukan reaksi perletakan pada tumpuan A0, B0 dan C0!', weightPercent: 15 },
+      { id: 't2', number: '2', question: 'Gambarkan diagram gaya geser (V) dan momen lentur (M) untuk seluruh elemen struktur!', weightPercent: 20 },
+      { id: 't3', number: '3', question: 'Hitung gaya batang pada elemen kritis (DE, EF, AB, BC) dengan metode matriks kekakuan!', weightPercent: 25 },
+      { id: 't4', number: '4', question: 'Jika penampang menggunakan WF 250.100.6.9 dan WF 200.100.5.5, tentukan lendutan maksimum pada balok atap (EF)!', weightPercent: 15 },
+      { id: 't5', number: '5', question: 'Cek kestabilan struktur terhadap efek P-Δ pada kolom pada titik kena pembebanan vertikal P!', weightPercent: 10 },
+    ],
+  };
+
+  const combo = evaluateProblemLoadCombination(gable);
+  assert.ok(combo !== null);
+  assert.ok(Math.abs(combo.qu - 26.8) < 1e-4, `Expected 1.2*15+1.6*5+0.8*1 = 26.8, got ${combo.qu}`);
+
+  const solved = solveStructure(gable);
+  assert.equal(solved.valid, true);
+  const answers = analyzeRequestedTasks(gable, solved);
+  assert.equal(answers.length, 5);
+  assert.equal(answers[0].category, 'reaction');
+  assert.equal(answers[1].category, 'diagram');
+  assert.equal(answers[2].category, 'member_force');
+  assert.ok(answers[2].highlightMembers.includes('EF'));
+  assert.equal(answers[3].category, 'deflection');
+  assert.equal(answers[3].recommendedDiagramMode, 'DEFORM');
+  assert.ok(answers[3].summaryAnswer.includes('EF'));
+  assert.equal(answers[4].category, 'p_delta');
+  assert.ok(answers[4].metrics.some((m) => m.label.includes('Q')));
+  assert.ok(answers[4].highlightMembers.length >= 1);
+});
+
+test('handleAiAnswerTasks validates missing deterministicAnswers with HTTP 400', async () => {
+  const { handleAiAnswerTasks } = await import('../../server/aiHandlers');
+  let statusCode = 0;
+  let body: Record<string, unknown> = {};
+  await handleAiAnswerTasks(
+    { method: 'POST', body: { deterministicAnswers: [] } },
+    {
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(payload: unknown) {
+        body = payload as Record<string, unknown>;
+      },
+    }
+  );
+  assert.equal(statusCode, 400);
+  assert.ok(String(body.error).length > 5);
+});
+

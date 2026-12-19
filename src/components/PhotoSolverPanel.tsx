@@ -492,6 +492,32 @@ export function PhotoSolverPanel({
       setAutoDescription(extractedText);
     }
 
+    const extractedTasks = Array.isArray(data.requestedTasks)
+      ? data.requestedTasks
+          .filter((t: Record<string, unknown>) => t && typeof t.question === 'string' && t.question.trim())
+          .map((t: Record<string, unknown>, i: number) => ({
+            id: `task_${Date.now()}_${i + 1}`,
+            number: String(t.number || i + 1),
+            question: String(t.question).trim(),
+            weightPercent: Number.isFinite(Number(t.weightPercent)) && Number(t.weightPercent) > 0 ? Number(t.weightPercent) : undefined,
+            category: typeof t.category === 'string' ? t.category : undefined,
+            targetNodes: Array.isArray(t.targetNodes) ? t.targetNodes.map(String) : undefined,
+            targetMembers: Array.isArray(t.targetMembers) ? t.targetMembers.map(String) : undefined,
+            profileMentions: Array.isArray(t.profileMentions) ? t.profileMentions.map(String) : undefined,
+          }))
+      : undefined;
+
+    const extractedMaterialNotes = Array.isArray(data.materialNotes)
+      ? data.materialNotes.map(String).filter((s: string) => s.trim())
+      : undefined;
+    const extractedExtraNotes = Array.isArray(data.extraNotes)
+      ? data.extraNotes.map(String).filter((s: string) => s.trim())
+      : undefined;
+    const extractedCombo =
+      typeof data.loadCombinationFormula === 'string' && data.loadCombinationFormula.trim()
+        ? data.loadCombinationFormula.trim()
+        : undefined;
+
     if (nodes.length >= 2 && members.length >= 1) {
       onModelChange({
         ...model,
@@ -511,6 +537,20 @@ export function PhotoSolverPanel({
         loads,
         clarificationNeeded: data.clarificationNeeded || undefined,
         sourceImageDataUrl: sourceImage,
+        requestedTasks:
+          extractedTasks && extractedTasks.length > 0
+            ? extractedTasks
+            : model.requestedTasks,
+        materialNotes:
+          extractedMaterialNotes && extractedMaterialNotes.length > 0
+            ? extractedMaterialNotes
+            : model.materialNotes,
+        extraNotes:
+          extractedExtraNotes && extractedExtraNotes.length > 0
+            ? extractedExtraNotes
+            : model.extraNotes,
+        loadCombinationFormula: extractedCombo || model.loadCombinationFormula,
+        taskAnswers: undefined,
       });
       setAiClassifiedBadge(true);
       return true;
@@ -1660,6 +1700,108 @@ export function PhotoSolverPanel({
                     Asumsi Teknis:{' '}
                   </span>
                   {model.assumptions.join(' · ')}
+                </div>
+              )}
+
+              {/* Detected Exam Sub-Questions & Notes Preview (Editable) */}
+              {((model.requestedTasks && model.requestedTasks.length > 0) ||
+                (model.materialNotes && model.materialNotes.length > 0) ||
+                (model.extraNotes && model.extraNotes.length > 0) ||
+                model.loadCombinationFormula) && (
+                <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-3.5 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-700 dark:text-cyan-300">
+                      Daftar Pertanyaan Soal Terdeteksi ({model.requestedTasks?.length || 0})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const existing = model.requestedTasks || [];
+                        onModelChange({
+                          ...model,
+                          requestedTasks: [
+                            ...existing,
+                            {
+                              id: `task_manual_${Date.now()}`,
+                              number: String(existing.length + 1),
+                              question: 'Tulis pertanyaan tambahan yang ingin dijawab...',
+                            },
+                          ],
+                          taskAnswers: undefined,
+                        });
+                      }}
+                      className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-400 hover:underline"
+                    >
+                      + Tambah Pertanyaan
+                    </button>
+                  </div>
+
+                  {model.requestedTasks && model.requestedTasks.length > 0 && (
+                    <div className="space-y-1.5">
+                      {model.requestedTasks.map((t, ti) => (
+                        <div
+                          key={t.id}
+                          className="flex items-start gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#070B14] px-2.5 py-2"
+                        >
+                          <span className="font-mono font-bold text-cyan-600 dark:text-cyan-400 pt-1 shrink-0">
+                            {t.number}.
+                          </span>
+                          <input
+                            type="text"
+                            value={t.question}
+                            onChange={(e) => {
+                              const next = [...(model.requestedTasks || [])];
+                              next[ti] = { ...t, question: e.target.value };
+                              onModelChange({ ...model, requestedTasks: next, taskAnswers: undefined });
+                            }}
+                            aria-label={`Pertanyaan nomor ${t.number}`}
+                            className="flex-1 bg-transparent text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-cyan-500 rounded px-1 py-0.5"
+                          />
+                          {t.weightPercent !== undefined && (
+                            <span className="font-mono text-[10px] text-slate-500 pt-1 shrink-0">
+                              {t.weightPercent}%
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = (model.requestedTasks || []).filter((x) => x.id !== t.id);
+                              onModelChange({ ...model, requestedTasks: next, taskAnswers: undefined });
+                            }}
+                            aria-label={`Hapus pertanyaan nomor ${t.number}`}
+                            className="text-slate-400 hover:text-rose-500 text-xs font-bold px-1"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {((model.materialNotes && model.materialNotes.length > 0) ||
+                    (model.extraNotes && model.extraNotes.length > 0) ||
+                    model.loadCombinationFormula) && (
+                    <div className="pt-1 space-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+                      {model.materialNotes && model.materialNotes.length > 0 && (
+                        <p>
+                          <strong className="text-slate-800 dark:text-slate-100">Material: </strong>
+                          {model.materialNotes.join(' · ')}
+                        </p>
+                      )}
+                      {model.extraNotes && model.extraNotes.length > 0 && (
+                        <p>
+                          <strong className="text-slate-800 dark:text-slate-100">Keterangan: </strong>
+                          {model.extraNotes.join(' · ')}
+                        </p>
+                      )}
+                      {model.loadCombinationFormula && (
+                        <p className="font-mono text-cyan-700 dark:text-cyan-300">
+                          <strong>Kombinasi Beban: </strong>
+                          {model.loadCombinationFormula}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </>

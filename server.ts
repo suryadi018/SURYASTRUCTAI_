@@ -6,6 +6,7 @@ import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   getConfiguredGeminiKeys,
+  handleAiAnswerTasks,
   handleAiChat,
   handleAiPhotoCorrect,
   handleAiRecognize,
@@ -134,6 +135,10 @@ app.post('/api/ai/tutor-analogy', aiRateLimiter, async (req, res) => {
 
 app.post('/api/ai/correct', aiRateLimiter, async (req, res) => {
   await handleAiPhotoCorrect(req, res);
+});
+
+app.post('/api/ai/answer-tasks', aiRateLimiter, async (req, res) => {
+  await handleAiAnswerTasks(req, res);
 });
 
 async function startServer() {

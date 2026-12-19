@@ -66,6 +66,25 @@ var recognitionSchema = {
     materialName: { type: SchemaType.STRING },
     extractedProblemText: { type: SchemaType.STRING },
     assumptions: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+    requestedTasks: {
+      type: SchemaType.ARRAY,
+      items: {
+        type: SchemaType.OBJECT,
+        properties: {
+          number: { type: SchemaType.STRING },
+          question: { type: SchemaType.STRING },
+          weightPercent: { type: SchemaType.NUMBER },
+          category: { type: SchemaType.STRING },
+          targetNodes: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+          targetMembers: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+          profileMentions: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } }
+        },
+        required: ["number", "question"]
+      }
+    },
+    materialNotes: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+    extraNotes: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+    loadCombinationFormula: { type: SchemaType.STRING },
     nodes: {
       type: SchemaType.ARRAY,
       items: {
