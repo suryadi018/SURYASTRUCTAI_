@@ -9,7 +9,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
-  DANA_NUMBER,
+  BRI_ACCOUNT_NAME,
+  BRI_ACCOUNT_NUMBER,
+  BRI_BANK_NAME,
   adminApprovePaymentRequest,
   adminCreateActivationCode,
   adminListActivationCodes,
@@ -34,7 +36,7 @@ export function AdminBillingPanel({ adminUser, onToast }: AdminBillingPanelProps
   const [subs, setSubs] = useState<UserSubscriptionRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [codeNote, setCodeNote] = useState('Lunas DANA 15K');
+  const [codeNote, setCodeNote] = useState('Lunas BRI 15K');
 
   const refreshAll = async () => {
     setLoading(true);
@@ -48,7 +50,7 @@ export function AdminBillingPanel({ adminUser, onToast }: AdminBillingPanelProps
       setCodes(cList);
       setSubs(sList);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Gagal memuat data admin DANA.');
+      onToast(err instanceof Error ? err.message : 'Gagal memuat data admin BRI.');
     } finally {
       setLoading(false);
     }
@@ -105,7 +107,7 @@ export function AdminBillingPanel({ adminUser, onToast }: AdminBillingPanelProps
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-xs font-bold uppercase tracking-wider text-emerald-500">
-            PANEL ADMIN DANA · {DANA_NUMBER}
+            PANEL ADMIN {BRI_BANK_NAME} · {BRI_ACCOUNT_NUMBER} a.n. {BRI_ACCOUNT_NAME}
           </p>
           <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
             Verifikasi Pembayaran Rp 15.000 &amp; Kode Aktivasi Selamanya
@@ -125,7 +127,7 @@ export function AdminBillingPanel({ adminUser, onToast }: AdminBillingPanelProps
       {/* Summary metrics */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322]">
-          <p className="text-xs text-slate-500">Menunggu Verifikasi DANA</p>
+          <p className="text-xs text-slate-500">Menunggu Verifikasi BRI</p>
           <p className="text-2xl font-mono font-bold text-amber-500 mt-1">{pendingCount}</p>
         </div>
         <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322]">
@@ -142,10 +144,10 @@ export function AdminBillingPanel({ adminUser, onToast }: AdminBillingPanelProps
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090E1A] flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-emerald-500" />
-          <h3 className="text-sm font-semibold">Konfirmasi Transfer DANA ({requests.length})</h3>
+          <h3 className="text-sm font-semibold">Konfirmasi Transfer Bank BRI ({requests.length})</h3>
         </div>
         {requests.length === 0 ? (
-          <p className="p-5 text-xs text-slate-500">Belum ada konfirmasi transfer DANA yang masuk.</p>
+          <p className="p-5 text-xs text-slate-500">Belum ada konfirmasi transfer Bank BRI yang masuk.</p>
         ) : (
           <div className="divide-y divide-slate-200 dark:divide-slate-800">
             {requests.map((r) => (
@@ -172,7 +174,7 @@ export function AdminBillingPanel({ adminUser, onToast }: AdminBillingPanelProps
                     Nominal: <strong className="font-mono text-emerald-500">Rp {r.amount.toLocaleString('id-ID')}</strong> · Pengirim: <strong>{r.senderName}</strong> ({r.senderPhone}) · Ref: {r.referenceNo || '-'}
                   </p>
                   <p className="text-[11px] text-slate-400">
-                    {new Date(r.createdAt).toLocaleString('id-ID')}
+                    Tujuan: {r.targetDanaNumber === '085242394989' ? 'DANA (Lama) 085242394989' : `${BRI_BANK_NAME} ${r.targetDanaNumber}`} · {new Date(r.createdAt).toLocaleString('id-ID')}
                   </p>
                 </div>
 

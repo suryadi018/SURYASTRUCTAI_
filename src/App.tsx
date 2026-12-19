@@ -343,7 +343,7 @@ export default function App() {
     };
   }, []);
 
-  // Live Subscription Listener (automatically unlocks the instant Admin approves DANA payment)
+  // Live Subscription Listener (automatically unlocks the instant Admin approves BRI payment)
   useEffect(() => {
     if (!authReady || !user) return;
     setSubscriptionLoading(true);
@@ -573,7 +573,7 @@ export default function App() {
     { id: 'report', label: 'Report Generator', icon: FileText },
     { id: 'history', label: 'History', icon: History },
     { id: 'wa_report', label: 'Report / WA Surya', icon: MessageCircle },
-    ...(adminMode ? [{ id: 'admin_billing' as NavSection, label: 'Admin DANA', icon: ShieldCheck }] : []),
+    ...(adminMode ? [{ id: 'admin_billing' as NavSection, label: 'Admin BRI', icon: ShieldCheck }] : []),
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
@@ -1439,7 +1439,7 @@ export default function App() {
               </div>
             )}
 
-            {/* 9C. ADMIN DANA VERIFICATION PANEL */}
+            {/* 9C. ADMIN BRI VERIFICATION PANEL */}
             {activeNav === 'admin_billing' && adminMode && user && (
               <AdminBillingPanel adminUser={user} onToast={showToast} />
             )}

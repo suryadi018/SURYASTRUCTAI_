@@ -34,7 +34,11 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import type { StructuralModel, AnalysisSummary, StudentIdentity } from '../engine/types';
 
 export const ADMIN_EMAIL = 'storyysuryaaaa12@gmail.com';
-export const DANA_NUMBER = '085242394989';
+export const BRI_BANK_NAME = 'BRI';
+export const BRI_ACCOUNT_NUMBER = '040301126463500';
+export const BRI_ACCOUNT_NAME = 'Suryadi';
+export const ADMIN_WHATSAPP_NUMBER = '6285823404991';
+export const ADMIN_WHATSAPP_DISPLAY = '0858-2340-4991';
 export const LIFETIME_PRICE_IDR = 15000;
 export const TRIAL_DURATION_MINUTES = 60;
 export const TRIAL_DURATION_MS = TRIAL_DURATION_MINUTES * 60 * 1000;
@@ -782,7 +786,7 @@ export async function submitDanaPaymentRequest(
       uid: user.uid,
       email: (user.email || 'user@example.com').slice(0, 256),
       displayName: (user.displayName || input.senderName || 'Pengguna').slice(0, 120),
-      targetDanaNumber: DANA_NUMBER,
+      targetDanaNumber: BRI_ACCOUNT_NUMBER,
       amount: Math.max(LIFETIME_PRICE_IDR, Math.min(20000, Math.round(input.amount))),
       uniqueCode: Math.max(0, Math.min(999, Math.round(input.uniqueCode))),
       senderName: input.senderName.trim().slice(0, 120),
@@ -801,7 +805,7 @@ export async function submitDanaPaymentRequest(
       uid: user.uid,
       email: String(payload.email),
       displayName: String(payload.displayName),
-      targetDanaNumber: DANA_NUMBER,
+      targetDanaNumber: BRI_ACCOUNT_NUMBER,
       amount: Number(payload.amount),
       uniqueCode: Number(payload.uniqueCode),
       senderName: String(payload.senderName),
@@ -883,7 +887,7 @@ export async function redeemActivationCode(user: User, rawCode: string): Promise
       plan: 'lifetime',
       lifetimeActivatedAt: serverTimestamp(),
       activationCode: code,
-      danaNumberPaid: DANA_NUMBER,
+      danaNumberPaid: BRI_ACCOUNT_NUMBER,
       updatedAt: serverTimestamp(),
     });
   } else {
@@ -893,7 +897,7 @@ export async function redeemActivationCode(user: User, rawCode: string): Promise
       plan: 'lifetime',
       lifetimeActivatedAt: serverTimestamp(),
       activationCode: code,
-      danaNumberPaid: DANA_NUMBER,
+      danaNumberPaid: BRI_ACCOUNT_NUMBER,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -939,7 +943,7 @@ export async function adminListPaymentRequests(): Promise<DanaPaymentRequestReco
 export async function adminApprovePaymentRequest(
   adminUser: User,
   req: DanaPaymentRequestRecord,
-  adminNote = 'Pembayaran DANA Rp 15.000 terverifikasi'
+  adminNote = 'Pembayaran Bank BRI Rp 15.000 terverifikasi'
 ): Promise<void> {
   const reqRef = doc(db, 'payment_requests', req.id);
   const subRef = doc(db, 'subscriptions', req.uid);
@@ -960,7 +964,7 @@ export async function adminApprovePaymentRequest(
       email: (req.email || existingData.email || 'user@example.com').slice(0, 256),
       plan: 'lifetime',
       lifetimeActivatedAt: serverTimestamp(),
-      danaNumberPaid: DANA_NUMBER,
+      danaNumberPaid: req.targetDanaNumber || BRI_ACCOUNT_NUMBER,
       approvedBy: (adminUser.email || ADMIN_EMAIL).slice(0, 256),
       createdAt: existingData.createdAt,
       updatedAt: serverTimestamp(),
@@ -971,7 +975,7 @@ export async function adminApprovePaymentRequest(
       email: (req.email || 'user@example.com').slice(0, 256),
       plan: 'lifetime',
       lifetimeActivatedAt: serverTimestamp(),
-      danaNumberPaid: DANA_NUMBER,
+      danaNumberPaid: req.targetDanaNumber || BRI_ACCOUNT_NUMBER,
       approvedBy: (adminUser.email || ADMIN_EMAIL).slice(0, 256),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -987,7 +991,7 @@ export async function adminApprovePaymentRequest(
 
 export async function adminRejectPaymentRequest(
   reqId: string,
-  reason = 'Bukti/nominal transfer DANA belum sesuai. Silakan kirim ulang.'
+  reason = 'Bukti/nominal transfer BRI belum sesuai. Silakan kirim ulang.'
 ): Promise<void> {
   const path = `payment_requests/${reqId}`;
   try {
@@ -1027,7 +1031,7 @@ export async function adminListActivationCodes(): Promise<ActivationCodeRecord[]
 
 export async function adminCreateActivationCode(
   adminUser: User,
-  note = 'Voucher Selamanya DANA 15K'
+  note = 'Voucher Selamanya BRI 15K'
 ): Promise<ActivationCodeRecord> {
   const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
   const code = `SURYA-${rand}`;

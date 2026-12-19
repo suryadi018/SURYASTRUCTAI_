@@ -1,20 +1,28 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   Clock,
   Copy,
   CreditCard,
+  ImagePlus,
   KeyRound,
   LogIn,
   LogOut,
   MessageCircle,
+  Share2,
   ShieldCheck,
   Sparkles,
+  Trash2,
   AlertTriangle,
   X,
 } from 'lucide-react';
 import {
-  DANA_NUMBER,
+  ADMIN_WHATSAPP_DISPLAY,
+  ADMIN_WHATSAPP_NUMBER,
+  BRI_ACCOUNT_NAME,
+  BRI_ACCOUNT_NUMBER,
+  BRI_BANK_NAME,
   LIFETIME_PRICE_IDR,
   computeUniqueCode,
   detectRestrictedInAppBrowser,
@@ -68,8 +76,21 @@ export function AccessGateModal({
   const [senderName, setSenderName] = useState('');
   const [senderPhone, setSenderPhone] = useState('');
   const [referenceNo, setReferenceNo] = useState('');
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const [proofPreviewUrl, setProofPreviewUrl] = useState<string | null>(null);
+  const [submittedHandoff, setSubmittedHandoff] = useState<{
+    req: DanaPaymentRequestRecord;
+    fileName: string;
+    file: File;
+    previewUrl: string;
+  } | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [submittingPayment, setSubmittingPayment] = useState(false);
   const [paymentRequests, setPaymentRequests] = useState<DanaPaymentRequestRecord[]>([]);
+
+  const proofInputRef = useRef<HTMLInputElement | null>(null);
+  const handoffRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   const [voucherCode, setVoucherCode] = useState('');
   const [redeemingCode, setRedeemingCode] = useState(false);
@@ -79,6 +100,36 @@ export function AccessGateModal({
 
   const uniqueCode = user ? computeUniqueCode(user.uid) : 0;
   const totalTransferAmount = LIFETIME_PRICE_IDR + uniqueCode;
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!proofFile) {
+      setProofPreviewUrl(null);
+      return undefined;
+    }
+    const url = URL.createObjectURL(proofFile);
+    setProofPreviewUrl(url);
+    return () => {
+      // Keep URL alive if the submitted handoff panel is still referencing the same file
+      if (submittedHandoff?.previewUrl !== url) {
+        URL.revokeObjectURL(url);
+      }
+    };
+  }, [proofFile, submittedHandoff?.previewUrl]);
+
+  useEffect(() => {
+    const handoffUrl = submittedHandoff?.previewUrl;
+    return () => {
+      if (handoffUrl) {
+        URL.revokeObjectURL(handoffUrl);
+      }
+    };
+  }, [submittedHandoff?.previewUrl]);
 
   useEffect(() => {
     if (!authReady || (user && subscriptionLoading && !isAdmin && !isUpgradeModalOnly)) {
@@ -100,8 +151,38 @@ export function AccessGateModal({
         .catch(() => {});
     } else {
       setPaymentRequests([]);
+      setSubmittedHandoff(null);
     }
   }, [user]);
+
+  const buildWhatsAppMessage = (
+    req: DanaPaymentRequestRecord,
+    userEmail: string | null | undefined,
+    fileName?: string
+  ) => {
+    const isLegacyDana = req.targetDanaNumber === '085242394989';
+    const destination = isLegacyDana
+      ? 'DANA 085242394989'
+      : `Bank ${BRI_BANK_NAME} ${BRI_ACCOUNT_NUMBER} a.n. ${BRI_ACCOUNT_NAME}`;
+    const lines = [
+      `Halo Admin Surya, saya sudah transfer pembayaran SURYASTRUCT AI (Rp 15.000 Selamanya).`,
+      `Tujuan: ${destination}`,
+      `Email Google: ${userEmail || req.email}`,
+      `Nominal Unik: Rp ${req.amount.toLocaleString('id-ID')}`,
+      `Nama Pengirim: ${req.senderName}`,
+      `No. WA / HP: ${req.senderPhone}`,
+      `Bank / Ref / Jam: ${req.referenceNo || '-'}`,
+    ];
+    if (fileName) {
+      lines.push(`File Bukti Transfer: ${fileName} (saya lampirkan fotonya di chat ini)`);
+    } else {
+      lines.push(`Saya lampirkan foto bukti transfer di chat ini.`);
+    }
+    return lines.join('\n');
+  };
+
+  const buildWhatsAppUrl = (message: string) =>
+    `https://wa.me/${ADMIN_WHATSAPP_NUMBER}?text=${encodeURIComponent(message)}`;
 
   const handleGoogleSignIn = async () => {
     setSigningIn(true);
@@ -132,20 +213,81 @@ export function AccessGateModal({
     }
   };
 
-  const handleCopy = async (value: string, label: string) => {
+  const handleCopy = async (value: string, label: string, key?: string) => {
     try {
       await navigator.clipboard.writeText(value);
       onToast(`${label} (${value}) disalin.`);
+      if (key) {
+        setCopiedKey(key);
+        if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1800);
+      }
     } catch {
       onToast(`Salin manual: ${value}`);
     }
   };
 
-  const handleSubmitDana = async (e: React.FormEvent) => {
+  const handleProofChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setGateError('File bukti transaksi harus berupa foto/gambar (JPG, PNG, WEBP).');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setGateError('Ukuran foto bukti transaksi maksimal 10 MB.');
+      e.target.value = '';
+      return;
+    }
+    setGateError(null);
+    setProofFile(file);
+  };
+
+  const handleRemoveProof = () => {
+    setProofFile(null);
+    if (proofInputRef.current) proofInputRef.current.value = '';
+  };
+
+  const canShareReceiptFile = (file: File | null | undefined): boolean => {
+    if (!file || typeof navigator === 'undefined') return false;
+    if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') {
+      return false;
+    }
+    try {
+      return navigator.canShare({ files: [file] });
+    } catch {
+      return false;
+    }
+  };
+
+  const handleShareProofToWhatsApp = async (file: File, message: string) => {
+    try {
+      await navigator.share({
+        files: [file],
+        title: 'Bukti Transfer Bank BRI - SURYASTRUCT AI',
+        text: message,
+      });
+      onToast('Silakan pilih WhatsApp lalu kirim ke kontak Surya.');
+    } catch (err) {
+      const name = (err as { name?: string })?.name;
+      if (name !== 'AbortError') {
+        onToast('Gunakan tombol Buka WhatsApp Surya lalu lampirkan foto bukti secara manual.');
+      }
+    }
+  };
+
+  const handleSubmitBriPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
     if (senderName.trim().length < 2 || senderPhone.trim().length < 6) {
-      setGateError('Isi Nama Pengirim DANA dan Nomor HP DANA Anda dengan benar.');
+      setGateError('Isi Nama Pengirim dan Nomor WA/HP Anda dengan benar (minimal 6 digit).');
+      return;
+    }
+    if (!proofFile) {
+      setGateError(
+        'Wajib unggah foto bukti transfer BRI terlebih dahulu sebelum mengirim konfirmasi.'
+      );
       return;
     }
     setSubmittingPayment(true);
@@ -158,12 +300,26 @@ export function AccessGateModal({
         amount: totalTransferAmount,
         uniqueCode,
       });
+      const handoffPreviewUrl = URL.createObjectURL(proofFile);
       setPaymentRequests((prev) => [created, ...prev]);
+      setSubmittedHandoff({
+        req: created,
+        fileName: proofFile.name,
+        file: proofFile,
+        previewUrl: handoffPreviewUrl,
+      });
       setReferenceNo('');
-      onToast('Konfirmasi transfer DANA terkirim! Akun otomatis terbuka setelah diverifikasi.');
+      setProofFile(null);
+      if (proofInputRef.current) proofInputRef.current.value = '';
+      onToast(
+        'Konfirmasi tersimpan! Ketuk tombol kirim di bawah untuk meneruskan foto bukti ke WhatsApp Surya.'
+      );
+      window.setTimeout(() => {
+        handoffRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 120);
     } catch (err) {
       setGateError(
-        formatFirestoreUserMessage(err, 'Gagal mengirim konfirmasi transfer DANA.')
+        formatFirestoreUserMessage(err, 'Gagal mengirim konfirmasi transfer Bank BRI.')
       );
     } finally {
       setSubmittingPayment(false);
@@ -265,8 +421,8 @@ export function AccessGateModal({
                 <div className="flex items-start gap-2.5">
                   <CreditCard className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                   <span>
-                    <strong className="text-white">Akses Selamanya Rp 15.000</strong> (sekali bayar via DANA{' '}
-                    <span className="font-mono text-emerald-300">{DANA_NUMBER}</span>).
+                    <strong className="text-white">Akses Selamanya Rp 15.000</strong> (sekali bayar via Bank {BRI_BANK_NAME}{' '}
+                    <span className="font-mono text-emerald-300">{BRI_ACCOUNT_NUMBER}</span> a.n. {BRI_ACCOUNT_NAME}).
                   </span>
                 </div>
                 <div className="flex items-start gap-2.5">
@@ -325,12 +481,12 @@ export function AccessGateModal({
               <p className="text-[11px] text-slate-400 text-center">
                 Butuh bantuan login atau aktivasi? Hubungi WhatsApp Surya:{' '}
                 <a
-                  href="https://wa.me/6285823404991"
+                  href={`https://wa.me/${ADMIN_WHATSAPP_NUMBER}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-emerald-400 hover:underline font-semibold"
                 >
-                  0858-2340-4991
+                  {ADMIN_WHATSAPP_DISPLAY}
                 </a>
               </p>
             </div>
@@ -448,7 +604,84 @@ export function AccessGateModal({
             </div>
           )}
 
-          {latestReq && (
+          {submittedHandoff && (() => {
+            const waText = buildWhatsAppMessage(
+              submittedHandoff.req,
+              user.email,
+              submittedHandoff.fileName
+            );
+            const waUrl = buildWhatsAppUrl(waText);
+            const shareSupported = canShareReceiptFile(submittedHandoff.file);
+            return (
+              <div
+                ref={handoffRef}
+                className="p-4 sm:p-5 rounded-xl border-2 border-emerald-500/70 bg-emerald-500/10 text-xs space-y-3"
+              >
+                <div className="flex flex-wrap items-start gap-3">
+                  <img
+                    src={submittedHandoff.previewUrl}
+                    alt="Pratinjau bukti transfer BRI"
+                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-lg object-cover border border-emerald-500/40 shrink-0 bg-slate-950"
+                  />
+                  <div className="flex-1 min-w-[200px] space-y-1">
+                    <p className="text-sm font-bold text-emerald-300 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      Konfirmasi Tersimpan — Kirim Foto Bukti ke WhatsApp Surya
+                    </p>
+                    <p className="text-emerald-100/90 leading-relaxed">
+                      Data transfer <strong className="font-mono">Rp {submittedHandoff.req.amount.toLocaleString('id-ID')}</strong> ke Bank {BRI_BANK_NAME}{' '}
+                      <span className="font-mono">{BRI_ACCOUNT_NUMBER}</span> a.n. {BRI_ACCOUNT_NAME} telah tercatat. Lanjutkan kirim pesan &amp; foto bukti{' '}
+                      <span className="font-mono text-white">{submittedHandoff.fileName}</span> ke WA Surya ({ADMIN_WHATSAPP_DISPLAY}) untuk verifikasi cepat.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {shareSupported && (
+                    <button
+                      type="button"
+                      onClick={() => void handleShareProofToWhatsApp(submittedHandoff.file, waText)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition-colors"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      Bagikan Foto Bukti + Pesan ke WhatsApp
+                    </button>
+                  )}
+                  <a
+                    href={waUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg font-bold text-xs transition-colors ${
+                      shareSupported
+                        ? 'border border-emerald-400/60 bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-100'
+                        : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                    }`}
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    Buka WhatsApp Surya (Pesan Otomatis)
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy(waText, 'Pesan konfirmasi WA', 'wa_msg')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 font-semibold text-xs"
+                  >
+                    {copiedKey === 'wa_msg' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    Salin Pesan
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-emerald-100/75 leading-relaxed">
+                  Catatan: Karena pembatasan keamanan browser &amp; WhatsApp, file gambar tidak dapat terlampir diam-diam lewat tautan <span className="font-mono">wa.me</span>. Di HP gunakan tombol <strong>Bagikan Foto Bukti</strong>; di laptop/desktop buka chat WA lalu lampirkan foto bukti transfer Anda.
+                </p>
+              </div>
+            );
+          })()}
+
+          {latestReq && latestReq.id !== submittedHandoff?.req.id && (
             <div
               className={`p-4 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-3 ${
                 latestReq.status === 'approved'
@@ -460,7 +693,7 @@ export function AccessGateModal({
             >
               <div className="space-y-1">
                 <p className="font-bold">
-                  Status Pembayaran DANA Anda:{' '}
+                  Status Pembayaran {latestReq.targetDanaNumber === '085242394989' ? 'DANA' : `Bank ${BRI_BANK_NAME}`} Anda:{' '}
                   {latestReq.status === 'pending'
                     ? 'MENUNGGU VERIFIKASI (Otomatis terbuka begitu disetujui)'
                     : latestReq.status === 'approved'
@@ -473,15 +706,13 @@ export function AccessGateModal({
                 </p>
               </div>
               <a
-                href={`https://wa.me/6285823404991?text=${encodeURIComponent(
-                  `Halo Admin Surya, saya sudah bayar langganan SURYASTRUCT AI ke DANA ${DANA_NUMBER}.\nEmail Google: ${user.email}\nNominal Unik: Rp ${latestReq.amount.toLocaleString('id-ID')}\nPengirim: ${latestReq.senderName} (${latestReq.senderPhone})\nRef: ${latestReq.referenceNo || '-'}`
-                )}`}
+                href={buildWhatsAppUrl(buildWhatsAppMessage(latestReq, user.email))}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold"
               >
                 <MessageCircle className="w-3.5 h-3.5" />
-                Konfirmasi Cepat via WA
+                Kirim Bukti ke WA Surya
               </a>
             </div>
           )}
@@ -546,7 +777,7 @@ export function AccessGateModal({
               </div>
             )}
 
-            {/* Option 2: Rp 15.000 Lifetime via DANA 085242394989 */}
+            {/* Option 2: Rp 15.000 Lifetime via Bank BRI 040301126463500 a.n. Suryadi */}
             <div
               className={`${
                 isUpgradeModalOnly || isTrialExpired ? 'lg:col-span-12' : 'lg:col-span-7'
@@ -555,7 +786,7 @@ export function AccessGateModal({
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                    OPSI 2 · AKSES PERMANEN (BEST VALUE)
+                    OPSI 2 · AKSES PERMANEN (TRANSFER BANK {BRI_BANK_NAME})
                   </span>
                   <h3 className="text-xl font-bold text-white mt-0.5">
                     Langganan Selamanya — Bayar Sekali
@@ -567,61 +798,100 @@ export function AccessGateModal({
                 </div>
               </div>
 
-              {/* DANA Payment Box */}
-              <div className="p-4 rounded-xl border border-slate-800 bg-[#0C1322] grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div>
-                  <p className="text-slate-400">Transfer ke Nomor DANA:</p>
-                  <div className="flex items-center gap-2 mt-1">
-                    <span className="text-lg font-mono font-bold text-white">{DANA_NUMBER}</span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(DANA_NUMBER, 'Nomor DANA')}
-                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 inline-flex items-center gap-1"
-                    >
-                      <Copy className="w-3 h-3" /> Salin
-                    </button>
+              {/* Bank BRI Payment Box */}
+              <div className="p-4 rounded-xl border border-slate-800 bg-[#0C1322] space-y-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="sm:col-span-2 pb-2.5 border-b border-slate-800/80">
+                    <p className="text-slate-400">Transfer ke No. Rekening Bank {BRI_BANK_NAME}:</p>
+                    <div className="flex flex-wrap items-center gap-2 mt-1">
+                      <span className="text-lg sm:text-xl font-mono font-bold tracking-wide text-white break-all">
+                        {BRI_ACCOUNT_NUMBER}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(BRI_ACCOUNT_NUMBER, 'No. Rekening BRI', 'bri_no')}
+                        className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 font-semibold inline-flex items-center gap-1 shrink-0"
+                      >
+                        {copiedKey === 'bri_no' ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        {copiedKey === 'bri_no' ? 'Tersalin' : 'Salin'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="text-slate-400">Atas Nama:</p>
+                    <div className="flex items-center gap-2 mt-1">
+                      <span className="text-base font-bold text-white">{BRI_ACCOUNT_NAME}</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(BRI_ACCOUNT_NAME, 'Atas Nama', 'bri_name')}
+                        className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 inline-flex items-center gap-1 shrink-0"
+                      >
+                        {copiedKey === 'bri_name' ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        {copiedKey === 'bri_name' ? 'Tersalin' : 'Salin'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="text-slate-400">Nominal Unik Akun Anda:</p>
+                    <div className="flex items-center gap-2 mt-1">
+                      <span className="text-base sm:text-lg font-mono font-bold text-emerald-400">
+                        Rp {totalTransferAmount.toLocaleString('id-ID')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy(String(totalTransferAmount), 'Nominal transfer', 'bri_amt')
+                        }
+                        className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-emerald-400 inline-flex items-center gap-1 shrink-0"
+                      >
+                        {copiedKey === 'bri_amt' ? (
+                          <Check className="w-3 h-3" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        {copiedKey === 'bri_amt' ? 'Tersalin' : 'Salin'}
+                      </button>
+                    </div>
                   </div>
                 </div>
-                <div>
-                  <p className="text-slate-400">Nominal Unik Akun Anda:</p>
-                  <div className="flex items-center gap-2 mt-1">
-                    <span className="text-lg font-mono font-bold text-emerald-400">
-                      Rp {totalTransferAmount.toLocaleString('id-ID')}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(String(totalTransferAmount), 'Nominal transfer')}
-                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-emerald-400 inline-flex items-center gap-1"
-                    >
-                      <Copy className="w-3 h-3" /> Salin
-                    </button>
-                  </div>
-                </div>
-                <p className="sm:col-span-2 text-[11px] text-slate-400">
-                  Kode unik <span className="font-mono text-emerald-300">+{uniqueCode}</span> memudahkan pencocokan otomatis transfer ke akun Google{' '}
+
+                <p className="text-[11px] text-slate-400">
+                  Kode unik <span className="font-mono text-emerald-300">+{uniqueCode}</span> memudahkan pencocokan transfer ke akun Google{' '}
                   <span className="text-slate-200">{user.email}</span>. (Transfer tepat Rp 15.000 juga tetap diterima).
                 </p>
               </div>
 
-              {/* Form Konfirmasi DANA */}
-              <form onSubmit={handleSubmitDana} className="space-y-3 text-xs">
+              {/* Form Konfirmasi Transfer Bank BRI + Wajib Upload Foto Bukti */}
+              <form onSubmit={handleSubmitBriPayment} className="space-y-3 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <label className="space-y-1">
-                    <span className="text-slate-300 font-medium">Nama Pengirim DANA</span>
+                    <span className="text-slate-300 font-medium">Nama Pengirim</span>
                     <input
                       type="text"
                       required
+                      maxLength={120}
                       value={senderName}
                       onChange={(e) => setSenderName(e.target.value)}
-                      placeholder="Nama di akun DANA"
+                      placeholder="Nama pemilik rekening"
                       className="w-full rounded-lg border border-slate-700 bg-[#0C1322] px-3 py-2 text-white"
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="text-slate-300 font-medium">No. HP / DANA Anda</span>
+                    <span className="text-slate-300 font-medium">No. WA / HP Anda</span>
                     <input
-                      type="text"
+                      type="tel"
                       required
+                      maxLength={32}
                       value={senderPhone}
                       onChange={(e) => setSenderPhone(e.target.value)}
                       placeholder="08xxxxxxxxxx"
@@ -629,15 +899,75 @@ export function AccessGateModal({
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="text-slate-300 font-medium">ID Transaksi / Jam (Opsional)</span>
+                    <span className="text-slate-300 font-medium">Bank / Ref / Jam (Opsional)</span>
                     <input
                       type="text"
+                      maxLength={80}
                       value={referenceNo}
                       onChange={(e) => setReferenceNo(e.target.value)}
-                      placeholder="Contoh: 14:25 WIB"
+                      placeholder="Misal: BRImo 14:25 WIB"
                       className="w-full rounded-lg border border-slate-700 bg-[#0C1322] px-3 py-2 text-white"
                     />
                   </label>
+                </div>
+
+                {/* Mandatory Transfer Receipt Photo Upload */}
+                <div className="space-y-1.5">
+                  <span className="text-slate-300 font-medium block">
+                    Foto Bukti Hasil Transaksi <span className="text-rose-400">* (Wajib)</span>
+                  </span>
+                  <input
+                    ref={proofInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleProofChange}
+                    className="sr-only"
+                    id="bri-receipt-upload"
+                  />
+                  {proofFile && proofPreviewUrl ? (
+                    <div className="p-2.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <img
+                          src={proofPreviewUrl}
+                          alt="Foto bukti transfer BRI"
+                          className="w-12 h-12 rounded-lg object-cover border border-emerald-500/30 shrink-0 bg-slate-950"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-semibold text-emerald-200 truncate">{proofFile.name}</p>
+                          <p className="text-[11px] text-emerald-100/75">
+                            {(proofFile.size / 1024).toFixed(0)} KB · Siap dikirim ke WA Surya
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <label
+                          htmlFor="bri-receipt-upload"
+                          className="cursor-pointer px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold"
+                        >
+                          Ganti
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleRemoveProof}
+                          aria-label="Hapus foto bukti"
+                          className="p-1.5 rounded-lg border border-rose-500/40 text-rose-400 hover:bg-rose-500/15"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <label
+                      htmlFor="bri-receipt-upload"
+                      className="cursor-pointer flex items-center justify-center gap-2.5 px-4 py-3.5 rounded-xl border border-dashed border-slate-600 hover:border-emerald-400 bg-[#0C1322] hover:bg-emerald-500/5 text-slate-300 transition-colors"
+                    >
+                      <ImagePlus className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span>
+                        <strong className="text-white">Pilih / Unggah Foto Struk Transfer BRI</strong>{' '}
+                        <span className="text-slate-400">(JPG, PNG, WEBP — maks. 10 MB)</span>
+                      </span>
+                    </label>
+                  )}
                 </div>
 
                 <button
@@ -646,8 +976,8 @@ export function AccessGateModal({
                   className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-sm transition-colors"
                 >
                   {submittingPayment
-                    ? 'Mengirim Konfirmasi...'
-                    : `Saya Sudah Transfer Rp ${totalTransferAmount.toLocaleString('id-ID')} ke DANA ${DANA_NUMBER}`}
+                    ? 'Menyimpan Konfirmasi...'
+                    : `Konfirmasi Transfer Rp ${totalTransferAmount.toLocaleString('id-ID')} & Kirim ke WA Surya`}
                 </button>
               </form>
 

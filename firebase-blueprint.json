@@ -167,7 +167,7 @@
     },
     "UserSubscription": {
       "title": "UserSubscription",
-      "description": "User access tier: 1-hour free trial or Rp 15.000 lifetime membership via DANA",
+      "description": "User access tier: 1-hour free trial or Rp 15.000 lifetime membership via Bank BRI (040301126463500 a.n. Suryadi)",
       "type": "object",
       "properties": {
         "uid": {
@@ -225,7 +225,7 @@
     },
     "DanaPaymentRequest": {
       "title": "DanaPaymentRequest",
-      "description": "User-submitted DANA transfer confirmation to 085242394989 for Rp 15.000 lifetime plan",
+      "description": "User-submitted Bank BRI transfer confirmation to 040301126463500 a.n. Suryadi for Rp 15.000 lifetime plan",
       "type": "object",
       "properties": {
         "id": {
@@ -370,7 +370,7 @@
     },
     "/payment_requests/{requestId}": {
       "schema": { "$ref": "#/entities/DanaPaymentRequest" },
-      "description": "DANA Rp 15.000 payment confirmation queue verified by Admin"
+      "description": "Bank BRI Rp 15.000 payment confirmation queue verified by Admin"
     },
     "/activation_codes/{codeId}": {
       "schema": { "$ref": "#/entities/ActivationCode" },

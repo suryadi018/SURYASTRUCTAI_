@@ -125,7 +125,7 @@ service cloud.firestore {
         && data.uid is string && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 256
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
-        && data.targetDanaNumber is string && data.targetDanaNumber == '085242394989'
+        && data.targetDanaNumber is string && data.targetDanaNumber in ['040301126463500', '085242394989']
         && data.amount is number && data.amount >= 15000 && data.amount <= 20000
         && data.uniqueCode is number && data.uniqueCode >= 0 && data.uniqueCode <= 999
         && data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 120
@@ -270,7 +270,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // DANA Rp 15.000 Payment Confirmations (User submits pending; Admin approves/rejects)
+    // Bank BRI Rp 15.000 Payment Confirmations (User submits pending to 040301126463500; Admin approves/rejects)
     match /payment_requests/{requestId} {
       allow get: if isValidId(requestId) && isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
       allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
@@ -278,6 +278,7 @@ service cloud.firestore {
         && isSignedIn()
         && isValidPaymentRequest(incoming(), requestId)
         && incoming().uid == request.auth.uid
+        && incoming().targetDanaNumber == '040301126463500'
         && incoming().status == 'pending'
         && !('adminNote' in incoming())
         && incoming().createdAt == request.time
