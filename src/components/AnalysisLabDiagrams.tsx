@@ -13,6 +13,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import type { AnalysisResult, StructuralModel } from '../engine/types';
+import { solveStructure } from '../engine/solver';
 import { SvgDiagramCanvas, type DiagramMode } from './SvgDiagramCanvas';
 import { ThreeStructuralViewer, type ThreeContourField } from './ThreeStructuralViewer';
 
@@ -44,6 +45,7 @@ export function AnalysisLabDiagrams({
     model.structureType === 'truss' ? 'axial' : 'moment'
   );
   const [deformScale, setDeformScale] = useState(50);
+  const [loadScale, setLoadScale] = useState(1);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [progress, setProgress] = useState(1); // 0..1
@@ -52,7 +54,41 @@ export function AnalysisLabDiagrams({
 
   useEffect(() => {
     setThreeField(model.structureType === 'truss' ? 'axial' : 'moment');
+    setLoadScale(1);
   }, [model.id, model.structureType]);
+
+  // Live interactive load scaling: actually re-solves stiffness matrix in real time
+  const activeBundle = useMemo<{ model: StructuralModel; result: AnalysisResult }>(() => {
+    if (Math.abs(loadScale - 1) < 1e-4) {
+      return { model, result };
+    }
+    const scaledModel: StructuralModel = {
+      ...model,
+      loads: model.loads.map((l) => {
+        if (l.type === 'point' || l.type === 'moment') {
+          return { ...l, magnitude: l.magnitude * loadScale };
+        }
+        if (l.type === 'distributed') {
+          return {
+            ...l,
+            startMag: l.startMag * loadScale,
+            endMag: l.endMag * loadScale,
+          };
+        }
+        return {
+          ...l,
+          fx: l.fx * loadScale,
+          fy: l.fy * loadScale,
+          mz: l.mz * loadScale,
+        };
+      }),
+    };
+    const scaledResult = solveStructure(scaledModel);
+    return { model: scaledModel, result: scaledResult };
+  }, [model, result, loadScale]);
+
+  const activeModel = activeBundle.model;
+  const activeResult = activeBundle.result;
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -85,11 +121,11 @@ export function AnalysisLabDiagrams({
 
   // Compute sample telemetry at current sweep wavefront
   const wavefrontSample = useMemo(() => {
-    const allSamples = result.memberDiagrams.flatMap((md) => md.samples);
+    const allSamples = activeResult.memberDiagrams.flatMap((md) => md.samples);
     if (allSamples.length === 0) return null;
     let minX = Infinity;
     let maxX = -Infinity;
-    for (const n of model.nodes) {
+    for (const n of activeModel.nodes) {
       minX = Math.min(minX, n.x);
       maxX = Math.max(maxX, n.x);
     }
@@ -104,7 +140,7 @@ export function AnalysisLabDiagrams({
       }
     }
     return closest;
-  }, [model.nodes, result.memberDiagrams, sweepProgress]);
+  }, [activeModel.nodes, activeResult.memberDiagrams, sweepProgress]);
 
   const fMult = forceUnit === 'N' ? 1000 : 1;
   const lMult = lengthUnit === 'mm' ? 1000 : 1;
@@ -290,9 +326,9 @@ export function AnalysisLabDiagrams({
           </div>
         </div>
 
-        {/* Timeline Scrubber + Deform Scale */}
+        {/* Timeline Scrubber + Live Load Multiplier + Deform Scale */}
         <div className="flex flex-wrap items-center gap-4">
-          <div className="flex-1 min-w-[220px] flex items-center gap-3">
+          <div className="flex-1 min-w-[200px] flex items-center gap-3">
             <span className="text-xs font-mono text-slate-500 whitespace-nowrap">
               Timeline Gaya
             </span>
@@ -309,14 +345,40 @@ export function AnalysisLabDiagrams({
               }}
               className="flex-1 accent-cyan-500"
             />
-            <span className="text-xs font-mono font-semibold text-cyan-600 dark:text-cyan-400 w-12 text-right">
+            <span className="text-xs font-mono font-semibold text-cyan-600 dark:text-cyan-400 w-12 text-right tabular-nums">
               {(progress * 100).toFixed(0)}%
             </span>
           </div>
 
+          <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+            <span className="whitespace-nowrap">Skala Beban:</span>
+            <input
+              type="range"
+              min={0.25}
+              max={2.5}
+              step={0.05}
+              value={loadScale}
+              aria-label="Skala Beban Langsung"
+              onChange={(e) => setLoadScale(Number(e.target.value))}
+              className="w-24 accent-emerald-500"
+            />
+            <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 w-11 text-right tabular-nums">
+              {loadScale.toFixed(2)}×
+            </span>
+            {Math.abs(loadScale - 1) > 1e-3 && (
+              <button
+                type="button"
+                onClick={() => setLoadScale(1)}
+                className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[11px] font-medium hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                Reset
+              </button>
+            )}
+          </div>
+
           {dimView !== '2d' && (
             <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-              <span>Skala 3D:</span>
+              <span className="whitespace-nowrap">Skala 3D:</span>
               <input
                 type="range"
                 min={10}
@@ -325,7 +387,7 @@ export function AnalysisLabDiagrams({
                 onChange={(e) => setDeformScale(Number(e.target.value))}
                 className="w-24 accent-cyan-500"
               />
-              <span className="font-mono">{deformScale}×</span>
+              <span className="font-mono tabular-nums">{deformScale}×</span>
             </label>
           )}
         </div>
@@ -356,8 +418,8 @@ export function AnalysisLabDiagrams({
             </span>
           </div>
           <ThreeStructuralViewer
-            model={model}
-            result={result}
+            model={activeModel}
+            result={activeResult}
             contourField={threeField}
             deformScale={deformScale}
             animationFactor={animFactor}
@@ -373,8 +435,8 @@ export function AnalysisLabDiagrams({
       {/* 2D Animated FBD / N / Q / M / Deformation Diagrams */}
       {(dimView === '2d' || dimView === 'split') && (
         <SvgDiagramCanvas
-          model={model}
-          result={result}
+          model={activeModel}
+          result={activeResult}
           mode={mode}
           onModeChange={handle2DModeChange}
           forceUnit={forceUnit}

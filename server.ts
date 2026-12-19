@@ -60,25 +60,79 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+  next();
+});
+
 app.use(express.json({ limit: '25mb' }));
+
+// Graceful JSON parse error response (avoid leaking stack traces)
+app.use((err: Error & { status?: number; type?: string }, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (err && (err.type === 'entity.parse.failed' || err.type === 'entity.too.large')) {
+    const status = err.type === 'entity.too.large' ? 413 : 400;
+    res.status(status).json({
+      error:
+        status === 413
+          ? 'Ukuran data unggahan terlalu besar. Perkecil resolusi gambar lalu coba lagi.'
+          : 'Format data permintaan JSON tidak valid.',
+    });
+    return;
+  }
+  next(err);
+});
+
+// Lightweight per-IP rate limiter for AI endpoints (generous burst for real users)
+const aiRateMap = new Map<string, { count: number; resetAt: number }>();
+const AI_RATE_WINDOW_MS = 60_000;
+const AI_RATE_MAX = 40;
+
+function aiRateLimiter(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const ip = (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
+  const now = Date.now();
+  const entry = aiRateMap.get(ip);
+  if (!entry || now > entry.resetAt) {
+    aiRateMap.set(ip, { count: 1, resetAt: now + AI_RATE_WINDOW_MS });
+    if (aiRateMap.size > 500) {
+      for (const [k, v] of aiRateMap) {
+        if (now > v.resetAt) aiRateMap.delete(k);
+      }
+    }
+    next();
+    return;
+  }
+  entry.count += 1;
+  if (entry.count > AI_RATE_MAX) {
+    res.status(429).json({
+      error: 'Terlalu banyak permintaan AI dalam 1 menit. Tunggu sebentar lalu coba lagi.',
+    });
+    return;
+  }
+  next();
+}
 
 app.get('/api/health', (req, res) => {
   handleHealth(req, res);
 });
 
-app.post('/api/ai/recognize', async (req, res) => {
+app.post('/api/ai/recognize', aiRateLimiter, async (req, res) => {
   await handleAiRecognize(req, res);
 });
 
-app.post('/api/ai/chat', async (req, res) => {
+app.post('/api/ai/chat', aiRateLimiter, async (req, res) => {
   await handleAiChat(req, res);
 });
 
-app.post('/api/ai/tutor-analogy', async (req, res) => {
+app.post('/api/ai/tutor-analogy', aiRateLimiter, async (req, res) => {
   await handleAiTutorAnalogy(req, res);
 });
 
-app.post('/api/ai/correct', async (req, res) => {
+app.post('/api/ai/correct', aiRateLimiter, async (req, res) => {
   await handleAiPhotoCorrect(req, res);
 });
 

@@ -1618,12 +1618,29 @@ export async function handleAiRecognize(req: ApiRequest, res: ApiResponse): Prom
       return;
     }
 
+    const ALLOWED_MIME_TYPES = new Set([
+      'image/jpeg',
+      'image/jpg',
+      'image/png',
+      'image/webp',
+      'image/gif',
+      'application/pdf',
+    ]);
+    if (imageBase64 && mimeType && !ALLOWED_MIME_TYPES.has(mimeType.toLowerCase())) {
+      sendJson(res, 400, { error: 'Format file tidak didukung. Gunakan JPG, PNG, WEBP, GIF, atau PDF.' });
+      return;
+    }
+
     const cleanedBase64 =
       imageBase64 && mimeType
         ? imageBase64.includes(',')
           ? imageBase64.split(',')[1]
           : imageBase64
         : '';
+    if (cleanedBase64.length > 22_000_000) {
+      sendJson(res, 413, { error: 'Ukuran file gambar terlalu besar (maks. ~16 MB setelah enkripsi). Kompres gambar lalu coba lagi.' });
+      return;
+    }
     const cacheKey = createHash('sha256')
       .update(`${mimeType || ''}|${problemText || ''}|${cleanedBase64}`)
       .digest('hex');

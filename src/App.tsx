@@ -556,7 +556,7 @@ export default function App() {
       setMobileMenuOpen(false);
       setShowUpgradeModal(false);
       setActiveNav('dashboard');
-      showToast('Masa trial 1 jam telah habis. Anda keluar otomatis — silakan bayar langganan sekali bayar Rp 15.000.');
+      showToast('Masa trial 1 jam telah habis. Anda keluar otomatis — silakan bayar langganan sekali bayar Rp 20.000.');
     } else if (!user || isLifetimeActive) {
       wasTrialActiveRef.current = false;
     }

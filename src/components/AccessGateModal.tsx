@@ -165,7 +165,7 @@ export function AccessGateModal({
       ? 'DANA 085242394989'
       : `Bank ${BRI_BANK_NAME} ${BRI_ACCOUNT_NUMBER} a.n. ${BRI_ACCOUNT_NAME}`;
     const lines = [
-      `Halo Admin Surya, saya sudah transfer pembayaran SURYASTRUCT AI (Rp 15.000 Selamanya).`,
+      `Halo Admin Surya, saya sudah transfer pembayaran SURYASTRUCT AI (Rp ${LIFETIME_PRICE_IDR.toLocaleString('id-ID')} Selamanya).`,
       `Tujuan: ${destination}`,
       `Email Google: ${userEmail || req.email}`,
       `Nominal Unik: Rp ${req.amount.toLocaleString('id-ID')}`,
@@ -421,7 +421,7 @@ export function AccessGateModal({
                 <div className="flex items-start gap-2.5">
                   <CreditCard className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                   <span>
-                    <strong className="text-white">Akses Selamanya Rp 15.000</strong> (sekali bayar via Bank {BRI_BANK_NAME}{' '}
+                    <strong className="text-white">Akses Selamanya Rp {LIFETIME_PRICE_IDR.toLocaleString('id-ID')}</strong> (sekali bayar via Bank {BRI_BANK_NAME}{' '}
                     <span className="font-mono text-emerald-300">{BRI_ACCOUNT_NUMBER}</span> a.n. {BRI_ACCOUNT_NAME}).
                   </span>
                 </div>
@@ -544,7 +544,7 @@ export function AccessGateModal({
     );
   }
 
-  // Step 2: Logged in -> Choose 5-Day Trial OR Rp 15.000 Lifetime (or Upgrade modal)
+  // Step 2: Logged in -> Choose 1-Hour Trial OR Lifetime (or Upgrade modal)
   const latestReq = paymentRequests[0];
 
   return (
@@ -562,7 +562,7 @@ export function AccessGateModal({
             <div>
               <h2 className="text-base font-bold text-white">
                 {isUpgradeModalOnly
-                  ? 'Upgrade ke Akses Selamanya (Rp 15.000)'
+                  ? `Upgrade ke Akses Selamanya (Rp ${LIFETIME_PRICE_IDR.toLocaleString('id-ID')})`
                   : isTrialExpired
                     ? 'Masa Trial 1 Jam Berakhir — Aktifkan Akses Selamanya'
                     : 'Pilih Paket Akses SURYASTRUCT AI'}
@@ -725,7 +725,7 @@ export function AccessGateModal({
                   Waktu Trial 1 Jam Telah Habis — Sesi Anda Keluar Otomatis
                 </p>
                 <p className="leading-relaxed text-rose-100/90">
-                  Masa percobaan gratis 1 jam untuk akun Google <span className="font-semibold text-white">{user.email}</span> sudah berakhir sehingga seluruh fitur AI &amp; analisis dikunci otomatis. Silakan selesaikan langganan sekali bayar <strong className="text-emerald-300">Rp 15.000 selamanya</strong> di bawah ini untuk membuka kembali semua fitur tanpa batas waktu.
+                  Masa percobaan gratis 1 jam untuk akun Google <span className="font-semibold text-white">{user.email}</span> sudah berakhir sehingga seluruh fitur AI &amp; analisis dikunci otomatis. Silakan selesaikan langganan sekali bayar <strong className="text-emerald-300">Rp {LIFETIME_PRICE_IDR.toLocaleString('id-ID')} selamanya</strong> di bawah ini untuk membuka kembali semua fitur tanpa batas waktu.
                 </p>
               </div>
             </div>
@@ -777,7 +777,7 @@ export function AccessGateModal({
               </div>
             )}
 
-            {/* Option 2: Rp 15.000 Lifetime via Bank BRI 040301126463500 a.n. Suryadi */}
+            {/* Option 2: Rp 20.000 Lifetime via Bank BRI 040301126463500 a.n. Suryadi */}
             <div
               className={`${
                 isUpgradeModalOnly || isTrialExpired ? 'lg:col-span-12' : 'lg:col-span-7'
@@ -793,7 +793,9 @@ export function AccessGateModal({
                   </h3>
                 </div>
                 <div className="text-right">
-                  <p className="text-2xl font-mono font-bold text-emerald-400">Rp 15.000</p>
+                  <p className="text-2xl font-mono font-bold text-emerald-400 tabular-nums">
+                    Rp {LIFETIME_PRICE_IDR.toLocaleString('id-ID')}
+                  </p>
                   <p className="text-[11px] text-slate-400">Aktif permanen selamanya</p>
                 </div>
               </div>
@@ -867,7 +869,7 @@ export function AccessGateModal({
 
                 <p className="text-[11px] text-slate-400">
                   Kode unik <span className="font-mono text-emerald-300">+{uniqueCode}</span> memudahkan pencocokan transfer ke akun Google{' '}
-                  <span className="text-slate-200">{user.email}</span>. (Transfer tepat Rp 15.000 juga tetap diterima).
+                  <span className="text-slate-200">{user.email}</span>. (Transfer tepat Rp {LIFETIME_PRICE_IDR.toLocaleString('id-ID')} juga tetap diterima).
                 </p>
               </div>
 

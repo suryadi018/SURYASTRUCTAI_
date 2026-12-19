@@ -12,6 +12,7 @@ import {
   BRI_ACCOUNT_NAME,
   BRI_ACCOUNT_NUMBER,
   BRI_BANK_NAME,
+  LIFETIME_PRICE_IDR,
   adminApprovePaymentRequest,
   adminCreateActivationCode,
   adminListActivationCodes,
@@ -36,7 +37,7 @@ export function AdminBillingPanel({ adminUser, onToast }: AdminBillingPanelProps
   const [subs, setSubs] = useState<UserSubscriptionRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [codeNote, setCodeNote] = useState('Lunas BRI 15K');
+  const [codeNote, setCodeNote] = useState('Lunas BRI 20K');
 
   const refreshAll = async () => {
     setLoading(true);
@@ -110,7 +111,7 @@ export function AdminBillingPanel({ adminUser, onToast }: AdminBillingPanelProps
             PANEL ADMIN {BRI_BANK_NAME} · {BRI_ACCOUNT_NUMBER} a.n. {BRI_ACCOUNT_NAME}
           </p>
           <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-            Verifikasi Pembayaran Rp 15.000 &amp; Kode Aktivasi Selamanya
+            Verifikasi Pembayaran Rp {LIFETIME_PRICE_IDR.toLocaleString('id-ID')} &amp; Kode Aktivasi Selamanya
           </h2>
         </div>
         <button
@@ -171,7 +172,8 @@ export function AdminBillingPanel({ adminUser, onToast }: AdminBillingPanelProps
                     </span>
                   </div>
                   <p className="text-slate-600 dark:text-slate-300">
-                    Nominal: <strong className="font-mono text-emerald-500">Rp {r.amount.toLocaleString('id-ID')}</strong> · Pengirim: <strong>{r.senderName}</strong> ({r.senderPhone}) · Ref: {r.referenceNo || '-'}
+                    Nominal: <strong className="font-mono text-emerald-500 tabular-nums">Rp {r.amount.toLocaleString('id-ID')}</strong>
+                    {r.amount < LIFETIME_PRICE_IDR ? ' (Tarif Lama)' : ''} · Pengirim: <strong>{r.senderName}</strong> ({r.senderPhone}) · Ref: {r.referenceNo || '-'}
                   </p>
                   <p className="text-[11px] text-slate-400">
                     Tujuan: {r.targetDanaNumber === '085242394989' ? 'DANA (Lama) 085242394989' : `${BRI_BANK_NAME} ${r.targetDanaNumber}`} · {new Date(r.createdAt).toLocaleString('id-ID')}

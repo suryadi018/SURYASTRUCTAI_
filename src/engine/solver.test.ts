@@ -783,4 +783,113 @@ test('AI photo correction assistant updates misread pin support to fixed (jepit)
   assert.ok(String(body.correctionSummary).includes('jepit'));
 });
 
+test('Metode Cross & Slope Deflection match exact 2-span continuous beam moment -qL^2/8', async () => {
+  const { computeIndeterminateMethods, computeMemberFixedEndMoments } = await import('./indeterminateMethods');
+  const L = 6;
+  const q = 12; // kN/m -> exact center support moment = -qL^2/8 = -54 kNm
+  const model: StructuralModel = {
+    id: 'test_cross_2span',
+    title: 'Balok Menerus 2 Bentang',
+    course: 'Analisis Struktur II',
+    structureType: 'continuous_beam',
+    problemText: 'Balok menerus A-B-C, masing-masing 6 m, q=12 kN/m',
+    materialName: 'Baja',
+    units: { force: 'kN', length: 'm' },
+    nodes: [
+      { id: 'A', label: 'A', x: 0, y: 0, support: 'pin' },
+      { id: 'B', label: 'B', x: L, y: 0, support: 'roller' },
+      { id: 'C', label: 'C', x: 2 * L, y: 0, support: 'roller' },
+    ],
+    members: [
+      { id: 'mAB', label: 'AB', startNodeId: 'A', endNodeId: 'B', E: 200, A: 60, I: 15000, h: 300, memberType: 'beam' },
+      { id: 'mBC', label: 'BC', startNodeId: 'B', endNodeId: 'C', E: 200, A: 60, I: 15000, h: 300, memberType: 'beam' },
+    ],
+    loads: [
+      { id: 'd1', type: 'distributed', memberId: 'mAB', startRatio: 0, endRatio: 1, startMag: q, endMag: q, direction: 'down' },
+      { id: 'd2', type: 'distributed', memberId: 'mBC', startRatio: 0, endRatio: 1, startMag: q, endMag: q, direction: 'down' },
+    ],
+    meshRefinement: 12,
+    assumptions: ['EI konstan'],
+  };
 
+  // Verify Gauss-Legendre FEM exactness = ±qL^2/12 = ±36 kNm
+  const femAB = computeMemberFixedEndMoments(model.members[0], model.nodes[0], model.nodes[1], model);
+  assert.ok(Math.abs(femAB.femStart - 36) < 1e-6, `Expected FEM_AB = +36, got ${femAB.femStart}`);
+  assert.ok(Math.abs(femAB.femEnd + 36) < 1e-6, `Expected FEM_BA = -36, got ${femAB.femEnd}`);
+
+  const solved = solveStructure(model);
+  assert.equal(solved.valid, true);
+  const ind = computeIndeterminateMethods(model, solved);
+  assert.equal(ind.applicable, true);
+  assert.equal(ind.converged, true);
+  assert.ok(ind.maxCrossVsSlopeDiffKNm < 0.05, `Cross vs Slope Deflection diff too large: ${ind.maxCrossVsSlopeDiffKNm}`);
+
+  const mBA = ind.members[0].finalCrossEnd;
+  const mBC = ind.members[1].finalCrossStart;
+  assert.ok(Math.abs(Math.abs(mBA) - 54) < 0.1, `Expected |M_BA| = 54 kNm, got ${mBA}`);
+  assert.ok(Math.abs(mBA + mBC) < 0.05, `Joint B must be in moment equilibrium, sum=${mBA + mBC}`);
+});
+
+test('Gauss-Legendre FEM matches exact midspan point load PL/8', async () => {
+  const { computeMemberFixedEndMoments } = await import('./indeterminateMethods');
+  const L = 8;
+  const P = 20; // exact FEM = PL/8 = 20 kNm
+  const model: StructuralModel = {
+    id: 'test_fem_pt',
+    title: 'Jepit-Jepit',
+    course: 'Analisis Struktur',
+    structureType: 'beam',
+    problemText: '',
+    materialName: 'Baja',
+    units: { force: 'kN', length: 'm' },
+    nodes: [
+      { id: 'A', label: 'A', x: 0, y: 0, support: 'fixed' },
+      { id: 'B', label: 'B', x: L, y: 0, support: 'fixed' },
+    ],
+    members: [
+      { id: 'm1', label: 'AB', startNodeId: 'A', endNodeId: 'B', E: 200, A: 60, I: 10000, h: 300, memberType: 'beam' },
+    ],
+    loads: [
+      { id: 'p1', type: 'point', memberId: 'm1', positionRatio: 0.5, magnitude: P, angleDeg: 90 },
+    ],
+    meshRefinement: 10,
+    assumptions: [],
+  };
+  const fem = computeMemberFixedEndMoments(model.members[0], model.nodes[0], model.nodes[1], model);
+  assert.ok(Math.abs(fem.femStart - 20) < 1e-6);
+  assert.ok(Math.abs(fem.femEnd + 20) < 1e-6);
+});
+
+test('Word math converter strips raw LaTeX tokens into clean Unicode equations', async () => {
+  const { latexToReadableWordMath } = await import('../reports/docxGenerator');
+  const out = latexToReadableWordMath('\\sum M_A = 0 \\implies R_B = \\frac{qL^2}{2L} \\cdot \\sigma');
+  assert.ok(!out.includes('\\frac'), 'Should not leave raw \\frac');
+  assert.ok(!out.includes('\\implies'), 'Should not leave raw \\implies');
+  assert.ok(out.includes('∑') && out.includes('⇒') && out.includes('σ') && out.includes('²'));
+});
+
+test('AI recognize rejects unsupported MIME types safely with HTTP 400', async () => {
+  const { handleAiRecognize } = await import('../../server/aiHandlers');
+  let statusCode = 0;
+  let body: Record<string, unknown> = {};
+  await handleAiRecognize(
+    {
+      method: 'POST',
+      body: {
+        imageBase64: 'YWJj',
+        mimeType: 'text/html',
+      },
+    },
+    {
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(payload: unknown) {
+        body = payload as Record<string, unknown>;
+      },
+    }
+  );
+  assert.equal(statusCode, 400);
+  assert.ok(String(body.error).includes('Format file tidak didukung'));
+});

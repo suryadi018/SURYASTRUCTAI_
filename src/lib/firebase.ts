@@ -39,7 +39,7 @@ export const BRI_ACCOUNT_NUMBER = '040301126463500';
 export const BRI_ACCOUNT_NAME = 'Suryadi';
 export const ADMIN_WHATSAPP_NUMBER = '6285823404991';
 export const ADMIN_WHATSAPP_DISPLAY = '0858-2340-4991';
-export const LIFETIME_PRICE_IDR = 15000;
+export const LIFETIME_PRICE_IDR = 20000;
 export const TRIAL_DURATION_MINUTES = 60;
 export const TRIAL_DURATION_MS = TRIAL_DURATION_MINUTES * 60 * 1000;
 
@@ -787,7 +787,7 @@ export async function submitDanaPaymentRequest(
       email: (user.email || 'user@example.com').slice(0, 256),
       displayName: (user.displayName || input.senderName || 'Pengguna').slice(0, 120),
       targetDanaNumber: BRI_ACCOUNT_NUMBER,
-      amount: Math.max(LIFETIME_PRICE_IDR, Math.min(20000, Math.round(input.amount))),
+      amount: Math.max(LIFETIME_PRICE_IDR, Math.min(21000, Math.round(input.amount))),
       uniqueCode: Math.max(0, Math.min(999, Math.round(input.uniqueCode))),
       senderName: input.senderName.trim().slice(0, 120),
       senderPhone: input.senderPhone.trim().slice(0, 32),
@@ -943,7 +943,7 @@ export async function adminListPaymentRequests(): Promise<DanaPaymentRequestReco
 export async function adminApprovePaymentRequest(
   adminUser: User,
   req: DanaPaymentRequestRecord,
-  adminNote = 'Pembayaran Bank BRI Rp 15.000 terverifikasi'
+  adminNote = 'Pembayaran Bank BRI Rp 20.000 terverifikasi'
 ): Promise<void> {
   const reqRef = doc(db, 'payment_requests', req.id);
   const subRef = doc(db, 'subscriptions', req.uid);
@@ -1031,7 +1031,7 @@ export async function adminListActivationCodes(): Promise<ActivationCodeRecord[]
 
 export async function adminCreateActivationCode(
   adminUser: User,
-  note = 'Voucher Selamanya BRI 15K'
+  note = 'Voucher Selamanya BRI 20K'
 ): Promise<ActivationCodeRecord> {
   const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
   const code = `SURYA-${rand}`;

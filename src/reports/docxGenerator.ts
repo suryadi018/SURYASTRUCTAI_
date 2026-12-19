@@ -21,6 +21,7 @@ import {
 import { jsPDF } from 'jspdf';
 import type { AnalysisResult, StructuralModel, StudentIdentity } from '../engine/types';
 import { buildManualConclusion, buildManualSegments } from '../engine/steps';
+import { computeIndeterminateMethods } from '../engine/indeterminateMethods';
 import { renderReportDiagramPng, type DiagramKind } from '../utils/diagramExport';
 
 export interface ReportOptions {
@@ -116,6 +117,67 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
     bytes[i] = bin.charCodeAt(i);
   }
   return bytes;
+}
+
+function detectDocxImageType(dataUrl: string): 'png' | 'jpg' | 'gif' | 'bmp' {
+  const match = /^data:image\/([a-zA-Z0-9+.\-]+);/i.exec(dataUrl);
+  const subtype = (match?.[1] || 'png').toLowerCase();
+  if (subtype === 'jpeg' || subtype === 'jpg') return 'jpg';
+  if (subtype === 'gif') return 'gif';
+  if (subtype === 'bmp') return 'bmp';
+  return 'png';
+}
+
+export function latexToReadableWordMath(raw: string): string {
+  let out = raw;
+  // Iteratively simplify nested \frac{a}{b} -> (a) / (b)
+  for (let i = 0; i < 4; i += 1) {
+    const next = out.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1) / ($2)');
+    if (next === out) break;
+    out = next;
+  }
+  return out
+    .replace(/\\left\(/g, '(')
+    .replace(/\\right\)/g, ')')
+    .replace(/\\left\[/g, '[')
+    .replace(/\\right\]/g, ']')
+    .replace(/\\left\\\{/g, '{')
+    .replace(/\\right\\\}/g, '}')
+    .replace(/\\text\{([^{}]+)\}/g, '$1')
+    .replace(/\\vec\{([^{}]+)\}/g, '$1⃗')
+    .replace(/\\quad/g, '   ')
+    .replace(/\\qquad/g, '     ')
+    .replace(/\\,|\\;|\\!/g, ' ')
+    .replace(/\\implies|\\Rightarrow/g, '⇒')
+    .replace(/\\approx/g, '≈')
+    .replace(/\\leq/g, '≤')
+    .replace(/\\geq/g, '≥')
+    .replace(/\\cdot/g, '·')
+    .replace(/\\times/g, '×')
+    .replace(/\\pm/g, '±')
+    .replace(/\\sum/g, '∑')
+    .replace(/\\int/g, '∫')
+    .replace(/\\det/g, 'det')
+    .replace(/\\sigma/g, 'σ')
+    .replace(/\\varepsilon|\\epsilon/g, 'ε')
+    .replace(/\\kappa/g, 'κ')
+    .replace(/\\delta/g, 'δ')
+    .replace(/\\theta/g, 'θ')
+    .replace(/\\psi/g, 'ψ')
+    .replace(/\\perp/g, '⊥')
+    .replace(/\\parallel/g, '∥')
+    .replace(/\\max/g, 'maks')
+    .replace(/\\min/g, 'min')
+    .replace(/\^\\circ/g, '°')
+    .replace(/\^2/g, '²')
+    .replace(/\^3/g, '³')
+    .replace(/\\&/g, '&')
+    .replace(/\\_/g, '_')
+    .replace(/_\{([^{}]+)\}/g, '_$1')
+    .replace(/\\\\/g, ' ')
+    .replace(/[{}]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function bodyParagraph(text: string, bold = false, spacingAfter = 120): Paragraph {
@@ -226,7 +288,7 @@ export async function generateWordReportBlob(
             new ImageRun({
               data: logoBytes,
               transformation: { width: 110, height: 110 },
-              type: 'png',
+              type: detectDocxImageType(identity.universityLogoDataUrl),
             }),
           ],
         })
@@ -311,7 +373,7 @@ export async function generateWordReportBlob(
               new ImageRun({
                 data: srcBytes,
                 transformation: { width: 420, height: 220 },
-                type: 'png',
+                type: detectDocxImageType(model.sourceImageDataUrl),
               }),
             ],
           })
@@ -355,16 +417,7 @@ export async function generateWordReportBlob(
               spacing: { line: 360, after: 80 },
               children: [
                 new TextRun({
-                  text: eq
-                    .replace(/\\text\{([^}]+)\}/g, '$1')
-                    .replace(/\\quad/g, '   ')
-                    .replace(/\\implies/g, '⇒')
-                    .replace(/\\Rightarrow/g, '⇒')
-                    .replace(/\\approx/g, '≈')
-                    .replace(/\\sum/g, 'Σ')
-                    .replace(/\\int/g, '∫')
-                    .replace(/\\&/g, '&')
-                    .replace(/\\\\/g, ' '),
+                  text: latexToReadableWordMath(eq),
                   font: 'Times New Roman',
                   size: 22,
                   italics: true,
@@ -417,9 +470,66 @@ export async function generateWordReportBlob(
       );
     }
 
+    const indeterminateRes = computeIndeterminateMethods(model, result);
+    if (indeterminateRes.applicable && indeterminateRes.members.length > 0) {
+      mainChildren.push(
+        headingParagraph('3.19 Verifikasi Metode Cross (Distribusi Momen) & Slope Deflection', HeadingLevel.HEADING_2)
+      );
+      mainChildren.push(
+        bodyParagraph(
+          `Metode Cross konvergen dalam ${indeterminateRes.iterationsUsed} siklus${
+            indeterminateRes.hasSignificantSway
+              ? ' (catatan: struktur memiliki goyangan lateral ψ sehingga Slope Deflection & FEM digunakan sebagai rujukan utama).'
+              : ` dengan selisih maksimum terhadap Slope Deflection sebesar ${indeterminateRes.maxCrossVsSlopeDiffKNm.toFixed(3)} kNm.`
+          }`,
+          false,
+          80
+        )
+      );
+      mainChildren.push(
+        new Table({
+          width: { size: 100, type: WidthType.PERCENTAGE },
+          rows: [
+            new TableRow({
+              children: [
+                makeCell('Tahap / Siklus', true),
+                ...indeterminateRes.memberEndKeys.slice(0, 6).map((c) => makeCell(c.label, true, AlignmentType.RIGHT)),
+              ],
+            }),
+            ...indeterminateRes.cycles.slice(0, 14).map(
+              (row) =>
+                new TableRow({
+                  children: [
+                    makeCell(row.step, row.type === 'Total'),
+                    ...indeterminateRes.memberEndKeys.slice(0, 6).map((c) => {
+                      const val = row.values[c.key];
+                      const txt =
+                        val !== undefined && (Math.abs(val) >= 0.005 || row.type === 'Total' || row.type === 'FEM')
+                          ? val.toFixed(2)
+                          : '-';
+                      return makeCell(txt, row.type === 'Total', AlignmentType.RIGHT);
+                    }),
+                  ],
+                })
+            ),
+          ],
+        })
+      );
+      mainChildren.push(
+        bodyParagraph(
+          `Ringkasan Persamaan Slope Deflection: ${indeterminateRes.slopeDeflection
+            .map((sd) => `${sd.equationStartPlain}; ${sd.equationEndPlain}`)
+            .join(' | ')}`,
+          false,
+          100
+        )
+      );
+    }
+
     // Portrait diagrams inline if landscape is NOT selected
     if (!options.landscapeWideDiagrams && diagramItems.length > 0) {
-      mainChildren.push(headingParagraph('3.19 Visualisasi Diagram Struktur', HeadingLevel.HEADING_2));
+      const diagSecNo = indeterminateRes.applicable && indeterminateRes.members.length > 0 ? '3.20' : '3.19';
+      mainChildren.push(headingParagraph(`${diagSecNo} Visualisasi Diagram Struktur`, HeadingLevel.HEADING_2));
       for (const diag of diagramItems) {
         const bytes = dataUrlToUint8Array(diag.dataUrl);
         mainChildren.push(

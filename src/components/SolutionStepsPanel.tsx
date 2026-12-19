@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
-import { CheckCircle2, AlertTriangle, FileSpreadsheet } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, FileSpreadsheet, Layers } from 'lucide-react';
 import type { AnalysisResult, StructuralModel, StudentIdentity } from '../engine/types';
 import { buildManualConclusion, buildManualSegments } from '../engine/steps';
+import { computeIndeterminateMethods } from '../engine/indeterminateMethods';
 import { generateExcelReportBlob } from '../reports/excelGenerator';
 import { MathBlock } from './MathBlock';
 
@@ -13,6 +14,7 @@ interface SolutionStepsPanelProps {
 
 export function SolutionStepsPanel({ model, result, identity }: SolutionStepsPanelProps) {
   const [exportingXlsx, setExportingXlsx] = useState(false);
+  const [classicalTab, setClassicalTab] = useState<'cross' | 'slope'>('cross');
 
   const hasDiagrams = result.memberDiagrams.length > 0;
 
@@ -22,6 +24,10 @@ export function SolutionStepsPanel({ model, result, identity }: SolutionStepsPan
   );
   const conclusion = useMemo(
     () => (hasDiagrams ? buildManualConclusion(model, result) : null),
+    [model, result, hasDiagrams]
+  );
+  const indeterminateRes = useMemo(
+    () => (hasDiagrams ? computeIndeterminateMethods(model, result) : null),
     [model, result, hasDiagrams]
   );
 
@@ -278,6 +284,154 @@ export function SolutionStepsPanel({ model, result, identity }: SolutionStepsPan
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* Metode Cross (Distribusi Momen) & Slope Deflection Verification Panel */}
+      {indeterminateRes && indeterminateRes.applicable && (
+        <div
+          data-testid="indeterminate-methods-panel"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C1322] overflow-hidden"
+        >
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090E1A] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Layers className="w-4 h-4 text-cyan-500 shrink-0" />
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Verifikasi Metode Klasik: Cross (Distribusi Momen) &amp; Slope Deflection
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {indeterminateRes.hasSignificantSway
+                    ? 'Terdeteksi goyangan lateral (sway) — persamaan Slope Deflection & FEM menyertakan drift ψ.'
+                    : `Konvergen dalam ${indeterminateRes.iterationsUsed} siklus · Selisih maksimum Cross vs Slope Deflection: ${indeterminateRes.maxCrossVsSlopeDiffKNm.toFixed(3)} kNm`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={() => setClassicalTab('cross')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  classicalTab === 'cross'
+                    ? 'bg-white dark:bg-cyan-500 text-slate-900 dark:text-slate-950 shadow-sm font-semibold'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                Tabel Metode Cross
+              </button>
+              <button
+                type="button"
+                onClick={() => setClassicalTab('slope')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  classicalTab === 'slope'
+                    ? 'bg-white dark:bg-cyan-500 text-slate-900 dark:text-slate-950 shadow-sm font-semibold'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                Slope Deflection
+              </button>
+            </div>
+          </div>
+
+          {classicalTab === 'cross' ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50/70 dark:bg-slate-900/60 text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2.5 text-left whitespace-nowrap">Tahap / Siklus Cross</th>
+                    {indeterminateRes.memberEndKeys.map((col) => (
+                      <th key={col.key} className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
+                        {col.label}
+                      </th>
+                    ))}
+                  </tr>
+                  <tr className="border-t border-slate-200/70 dark:border-slate-800/80 text-[11px] font-mono text-cyan-600 dark:text-cyan-400">
+                    <th className="px-3 py-1.5 text-left font-sans font-medium">Faktor Distribusi (DF)</th>
+                    {indeterminateRes.memberEndKeys.map((col) => {
+                      const mp = indeterminateRes.members.find((m) => m.memberId === col.memberId);
+                      const isStart = col.key.endsWith('_start');
+                      const df = mp ? (isStart ? mp.dfStart : mp.dfEnd) : 0;
+                      const modified = mp ? (isStart ? mp.isModifiedStart : mp.isModifiedEnd) : false;
+                      return (
+                        <th key={col.key} className="px-3 py-1.5 text-right tabular-nums">
+                          {df.toFixed(3)}{modified ? '*' : ''}
+                        </th>
+                      );
+                    })}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-mono tabular-nums">
+                  {indeterminateRes.cycles.map((row, rIdx) => (
+                    <tr
+                      key={rIdx}
+                      className={
+                        row.type === 'Total'
+                          ? 'bg-emerald-500/10 font-bold text-slate-900 dark:text-white'
+                          : row.type === 'FEM'
+                            ? 'bg-cyan-500/5'
+                            : ''
+                      }
+                    >
+                      <td className="px-3 py-2 font-sans whitespace-nowrap">{row.step}</td>
+                      {indeterminateRes.memberEndKeys.map((col) => {
+                        const v = row.values[col.key];
+                        return (
+                          <td key={col.key} className="px-3 py-2 text-right whitespace-nowrap">
+                            {v !== undefined && (Math.abs(v) >= 0.005 || row.type === 'Total' || row.type === 'FEM')
+                              ? v.toFixed(2)
+                              : '–'}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="px-4 py-2 text-[11px] text-slate-500 dark:text-slate-400 border-t border-slate-200/70 dark:border-slate-800/80">
+                Konvensi tanda: Momen berlawanan arah jarum jam (CCW) pada ujung batang bernilai positif (+). Tanda * menandakan kekakuan termodifikasi 3EI/L (ujung jauh sendi/rol luar).
+              </p>
+            </div>
+          ) : (
+            <div className="p-4 space-y-3 text-xs">
+              <div className="grid grid-cols-1 gap-2.5">
+                {indeterminateRes.slopeDeflection.map((sd) => (
+                  <div
+                    key={sd.memberId}
+                    className="p-3 rounded-lg bg-slate-50 dark:bg-[#070B14] border border-slate-200/70 dark:border-slate-800 space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        Elemen {sd.memberLabel} (L = {sd.length.toFixed(2)} m · EI = {sd.EI_kNm2.toFixed(1)} kNm²)
+                      </span>
+                      <span className="font-mono text-[11px] text-cyan-600 dark:text-cyan-400 tabular-nums">
+                        θ_{sd.startLabel}={sd.thetaStartRad.toFixed(5)} rad · θ_{sd.endLabel}={sd.thetaEndRad.toFixed(5)} rad · ψ={sd.chordDriftPsiRad.toFixed(5)}
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto space-y-1 text-sm text-slate-900 dark:text-slate-100">
+                      <MathBlock latex={sd.equationStartLatex} />
+                      <MathBlock latex={sd.equationEndLatex} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {indeterminateRes.jointChecks.length > 0 && (
+                <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums">
+                  <span className="font-sans font-semibold text-slate-600 dark:text-slate-300">
+                    Cek Keseimbangan Simpul (ΣM):
+                  </span>
+                  {indeterminateRes.jointChecks.map((jc) => (
+                    <span
+                      key={jc.nodeId}
+                      className={jc.balanced ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-500'}
+                    >
+                      ΣM_{jc.label}={jc.sumMomentSlopeDefl.toFixed(3)} kNm ({jc.balanced ? 'Valid' : 'Cek'})
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
